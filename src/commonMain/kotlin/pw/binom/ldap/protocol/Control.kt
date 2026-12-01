@@ -5,20 +5,20 @@ import pw.binom.ldap.asn1.BerTag
 import pw.binom.ldap.asn1.BerWriter
 
 /**
- * An LDAP control (RFC 4511 §4.4 with semantics from RFC 4513 §6 and others).
+ * An LDAP control (RFC 4511 §4.1.11):
  *
- * Encoded as a SEQUENCE inside the LdapMessage's `[0] Controls` field:
  * ```
  * Control ::= SEQUENCE {
- *     controlType    LDAPOID,
- *     criticality    BOOLEAN DEFAULT FALSE,
- *     controlValue   OCTET STRING OPTIONAL
- * }
+ *      controlType    LDAPOID,           -- OCTET STRING, dotted-decimal ASCII
+ *      criticality    BOOLEAN DEFAULT FALSE,
+ *      controlValue   OCTET STRING OPTIONAL }
  * ```
  *
- * When the [critical] flag is `false` and the [value] is `null`, the canonical
- * BER encoding omits both fields. The decoder handles all valid encodings
- * (criticality present, value present, value absent, both absent, etc.).
+ * @param type Dotted-decimal OID identifying the control (e.g.
+ *   `1.2.840.113556.1.4.319` for Simple Paged Results).
+ * @param critical When `true` the server must refuse the operation if it does
+ *   not support this control; `false` (the BER default) allows it to be ignored.
+ * @param value Operation-specific control payload; written only when non-null.
  */
 public class Control(
     public val type: String,
@@ -44,18 +44,28 @@ public class Control(
 
 internal fun BerWriter.writeControl(control: Control) {
     writeSequence {
-        writeOid(control.type)
-        // canonical BER: omit criticality when FALSE, omit value when null.
+        // controlType LDAPOID ::= OCTET STRING (RFC 4511 §4.1.8) carrying the
+        // dotted-decimal OID as ASCII — NOT a universal OBJECT IDENTIFIER (0x06).
+        writeOctetString(control.type.encodeToByteArray())
+        // BER canonical form: criticality defaults to FALSE and is omitted;
+        // controlValue is omitted when absent.
         if (control.critical) writeBoolean(true)
         if (control.value != null) writeOctetString(control.value)
     }
 }
 
 internal fun BerReader.readControl(): Control {
-    if (source.exhausted()) error("Cannot read Control from exhausted reader")
+    if (source.exhausted()) error("Cannot read Control from exhausted source")
     return seq {
-        // Read type (always present).
-        val oid = readOid()
+        // controlType: OCTET STRING per RFC. A real OBJECT IDENTIFIER (0x06) is
+        // tolerated too — some servers and older encoders emit that tag.
+        val oid =
+            when (peekTag()) {
+                BerTag.OCTET_STRING -> readOctetString().decodeToString()
+                BerTag.OBJECT_IDENTIFIER -> readOid()
+                else ->
+                    error("Expected OCTET STRING or OBJECT IDENTIFIER as controlType, got ${peekTag()}")
+            }
         var critical = false
         var value: ByteArray? = null
         if (!source.exhausted()) {

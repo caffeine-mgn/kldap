@@ -5,59 +5,69 @@ import pw.binom.ldap.asn1.BerTag
 import pw.binom.ldap.asn1.BerWriter
 
 /**
- * Common result component for LDAP responses (RFC 4511 §4.1.9).
+ * Common LDAP result (RFC 4511 §4.1.9/§4.1.10): the payload of every `*Response`
+ * and of `searchResDone`.
  *
- * Encoded as:
+ * On the wire:
  * ```
- * LDAPResult ::= SEQUENCE {
- *     resultCode    ENUMERATED { ... },
- *     matchedDN     LDAPDN,
- *     diagnosticMessage    LDAPString,
- *     referral      [3] Referral OPTIONAL
- * }
+ * resultCode      ENUMERATED,          -- tag 0x0A
+ * matchedDN       LDAPDN               -- LDAPString ::= OCTET STRING (tag 0x04)
+ * diagnosticMessage LDAPString         -- tag 0x04
+ * referral        [3] IMPLICIT SEQUENCE OF URI OPTIONAL   -- constructed 0xA3
  * ```
  *
- * Referral (`referrals`) is included only when [referrals] is not empty
- * and is non-null in the encoded form.
+ * Confirmed against OpenLDAP 2.6.10 traffic: `61 07 0a 01 00 04 00 04 00`
+ * (BindResponse: success, empty matched DN, empty diagnostic message).
+ *
+ * Referrals are exposed via [LdapResult.referrals] and included in the encoding
+ * only when non-empty.
  */
 public data class LdapResult(
     val resultCode: ResultCode,
-    val matchedDn: String,
-    val diagnosticMessage: String,
+    val matchedDn: String = "",
+    val diagnosticMessage: String = "",
     val referrals: List<String> = emptyList(),
 )
 
+/**
+ * Writes the LDAPResult CONTENTS (no SEQUENCE wrapper of its own). Every
+ * `*Response ::= [APPLICATION n] LDAPResult` has the application tag REPLACE the
+ * universal SEQUENCE tag, so callers use [writeTagged] with the application tag
+ * and invoke this inside it.
+ */
 internal fun BerWriter.writeLdapResult(result: LdapResult) {
-    writeSequence {
-        writeInteger(result.resultCode.code.toLong())
-        writeUtf8String(result.matchedDn)
-        writeUtf8String(result.diagnosticMessage)
-        if (result.referrals.isNotEmpty()) {
-            // [3] IMPLICIT SEQUENCE OF URI — the [3] tag replaces the SEQUENCE tag.
-            writeTagged(BerTag.contextSpecific(3, constructed = true)) {
-                for (r in result.referrals) writeUtf8String(r)
-            }
+    writeEnumerated(result.resultCode.code.toLong())
+    writeLdapString(result.matchedDn)
+    writeLdapString(result.diagnosticMessage)
+    if (result.referrals.isNotEmpty()) {
+        // [3] IMPLICIT SEQUENCE OF URI — the context tag replaces the SEQUENCE tag.
+        writeTagged(BerTag.contextSpecific(3, constructed = true)) {
+            for (r in result.referrals) writeLdapString(r)
         }
     }
 }
 
+/**
+ * Reads LDAPResult CONTENTS — the counterpart of [writeLdapResult]. The caller
+ * has already consumed the replacing APPLICATION tag and positioned us on the
+ * contents (or has handed us a sub-reader over them).
+ */
 internal fun BerReader.readLdapResult(): LdapResult =
-    seq {
-        LdapResult(
-            resultCode = ResultCode.fromCode(readInteger().toInt()),
-            matchedDn = readUtf8String(),
-            diagnosticMessage = readUtf8String(),
-            referrals =
-                if (source.exhausted()) {
-                    emptyList()
-                } else {
-                    // [3] IMPLICIT SEQUENCE OF URI — the [3] tag replaces the SEQUENCE tag,
-                    // so the body is the URIs themselves (no inner SEQUENCE wrapper).
-                    seq(BerTag.contextSpecific(3, constructed = true)) {
-                        val list = mutableListOf<String>()
-                        while (!source.exhausted()) list.add(readUtf8String())
-                        list
-                    }
-                },
+    LdapResult(
+        resultCode = ResultCode.fromCode(readEnumerated().toInt()),
+        matchedDn = readLdapString(),
+        diagnosticMessage = readLdapString(),
+        // referral [3] is optional — and BindResponse may carry serverSaslCreds [7]
+        // right after these fields. Consume referrals only when the tag actually
+        // matches, otherwise the caller must still be able to read what follows.
+        referrals =
+            if (hasMore() && peekTag() == BerTag.contextSpecific(3, constructed = true)) {
+                seq(BerTag.contextSpecific(3, constructed = true)) {
+                    val list = mutableListOf<String>()
+                    while (!source.exhausted()) list.add(readLdapString())
+                    list
+                }
+            } else {
+                emptyList()
+            },
         )
-    }

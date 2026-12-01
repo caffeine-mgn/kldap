@@ -234,7 +234,9 @@ private class MockResponder {
 private suspend fun withMockServer(
     block: suspend (port: Int, responder: MockResponder) -> Unit,
 ) = kotlinx.coroutines.coroutineScope {
-    val serverSelector = SelectorManager(coroutineContext)
+    // Detached from the enclosing scope's Job — SelectorManager.close() does not reliably
+    // complete that job on macOS, which would make the scope never return.
+    val serverSelector = SelectorManager(Dispatchers.Default)
     val serverSocket = aSocket(serverSelector).tcp().bind("127.0.0.1", 0)
     val port = (serverSocket.localAddress as InetSocketAddress).port
     val responder = MockResponder()

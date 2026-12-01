@@ -71,6 +71,7 @@ internal fun resultCodeFromOp(op: LdapProtocolOp): ResultCode = when (op) {
     is LdapProtocolOp.DelResponse -> op.result.resultCode
     is LdapProtocolOp.ModifyDNResponse -> op.result.resultCode
     is LdapProtocolOp.CompareResponse -> op.result.resultCode
+    is LdapProtocolOp.ExtendedResponse -> op.result.resultCode
     is LdapProtocolOp.SearchResultEntry -> error("SearchResultEntry has no result code")
     is LdapProtocolOp.SearchResultReference -> error("SearchResultReference has no result code")
     is LdapProtocolOp.BindRequest -> error("BindRequest is a request, not a response")
@@ -82,6 +83,8 @@ internal fun resultCodeFromOp(op: LdapProtocolOp): ResultCode = when (op) {
     is LdapProtocolOp.ModifyDNRequest -> error("ModifyDNRequest is a request, not a response")
     is LdapProtocolOp.CompareRequest -> error("CompareRequest is a request, not a response")
     is LdapProtocolOp.AbandonRequest -> error("AbandonRequest is a request, not a response")
+    is LdapProtocolOp.ExtendedRequest -> error("ExtendedRequest is a request, not a response")
+    is LdapProtocolOp.IntermediateResponse -> error("IntermediateResponse has no result code")
 }
 
 /** Helper: extract attribute values from a search entry by name (case-insensitive). */

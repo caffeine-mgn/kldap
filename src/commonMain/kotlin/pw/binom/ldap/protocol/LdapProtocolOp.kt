@@ -1,5 +1,6 @@
 package pw.binom.ldap.protocol
 
+import kotlinx.io.Buffer
 import kotlinx.io.readByteArray
 import pw.binom.ldap.asn1.BerReader
 import pw.binom.ldap.asn1.BerTag
@@ -63,6 +64,14 @@ public sealed class LdapProtocolOp {
         public val name: String,
         public val authentication: Authentication,
     ) : LdapProtocolOp() {
+        override fun equals(other: Any?): Boolean =
+            other is BindRequest &&
+                version == other.version &&
+                name == other.name &&
+                authentication == other.authentication
+
+        override fun hashCode(): Int = version.hashCode() * 31 + name.hashCode() * 31 + authentication.hashCode()
+
         override fun toString(): String = "BindRequest(version=$version, name='$name', $authentication)"
     }
 
@@ -76,6 +85,13 @@ public sealed class LdapProtocolOp {
         public val result: LdapResult,
         public val serverSaslCreds: ByteArray? = null,
     ) : LdapProtocolOp() {
+        override fun equals(other: Any?): Boolean =
+            other is BindResponse &&
+                result == other.result &&
+                (serverSaslCreds?.contentEquals(other.serverSaslCreds) ?: (other.serverSaslCreds == null))
+
+        override fun hashCode(): Int = result.hashCode() * 31 + (serverSaslCreds?.contentHashCode() ?: 0)
+
         override fun toString(): String = "BindResponse($result${if (serverSaslCreds != null) ", saslCreds" else ""})"
     }
 
@@ -99,6 +115,19 @@ public sealed class LdapProtocolOp {
         public val filter: LdapFilter,
         public val attributes: List<String>,
     ) : LdapProtocolOp() {
+        override fun equals(other: Any?): Boolean =
+            other is SearchRequest &&
+                baseDn == other.baseDn &&
+                scope == other.scope &&
+                derefAliases == other.derefAliases &&
+                sizeLimit == other.sizeLimit &&
+                timeLimit == other.timeLimit &&
+                typesOnly == other.typesOnly &&
+                filter == other.filter &&
+                attributes == other.attributes
+
+        override fun hashCode(): Int = baseDn.hashCode() * 31 + scope.hashCode() * 31 + derefAliases.hashCode() * 31 + sizeLimit.hashCode() * 31 + timeLimit.hashCode() * 31 + typesOnly.hashCode() * 31 + filter.hashCode() * 31 + attributes.hashCode()
+
         override fun toString(): String = "SearchRequest(baseDn='$baseDn', scope=$scope, filter=$filter)"
     }
 
@@ -109,6 +138,13 @@ public sealed class LdapProtocolOp {
         public val objectName: String,
         public val attributes: List<PartialAttribute>,
     ) : LdapProtocolOp() {
+        override fun equals(other: Any?): Boolean =
+            other is SearchResultEntry &&
+                objectName == other.objectName &&
+                attributes == other.attributes
+
+        override fun hashCode(): Int = objectName.hashCode() * 31 + attributes.hashCode()
+
         override fun toString(): String = "SearchResultEntry(name='$objectName', ${attributes.size} attrs)"
     }
 
@@ -118,6 +154,12 @@ public sealed class LdapProtocolOp {
     public class SearchResultDone(
         public val result: LdapResult,
     ) : LdapProtocolOp() {
+        override fun equals(other: Any?): Boolean =
+            other is SearchResultDone &&
+                result == other.result
+
+        override fun hashCode(): Int = result.hashCode()
+
         override fun toString(): String = "SearchResultDone($result)"
     }
 
@@ -127,6 +169,12 @@ public sealed class LdapProtocolOp {
     public class SearchResultReference(
         public val uris: List<String>,
     ) : LdapProtocolOp() {
+        override fun equals(other: Any?): Boolean =
+            other is SearchResultReference &&
+                uris == other.uris
+
+        override fun hashCode(): Int = uris.hashCode()
+
         override fun toString(): String = "SearchResultReference($uris)"
     }
 
@@ -137,6 +185,13 @@ public sealed class LdapProtocolOp {
         public val dn: String,
         public val changes: List<Modification>,
     ) : LdapProtocolOp() {
+        override fun equals(other: Any?): Boolean =
+            other is ModifyRequest &&
+                dn == other.dn &&
+                changes == other.changes
+
+        override fun hashCode(): Int = dn.hashCode() * 31 + changes.hashCode()
+
         override fun toString(): String = "ModifyRequest(dn='$dn', ${changes.size} changes)"
     }
 
@@ -144,6 +199,12 @@ public sealed class LdapProtocolOp {
     public class ModifyResponse(
         public val result: LdapResult,
     ) : LdapProtocolOp() {
+        override fun equals(other: Any?): Boolean =
+            other is ModifyResponse &&
+                result == other.result
+
+        override fun hashCode(): Int = result.hashCode()
+
         override fun toString(): String = "ModifyResponse($result)"
     }
 
@@ -154,6 +215,13 @@ public sealed class LdapProtocolOp {
         public val dn: String,
         public val attributes: List<PartialAttribute>,
     ) : LdapProtocolOp() {
+        override fun equals(other: Any?): Boolean =
+            other is AddRequest &&
+                dn == other.dn &&
+                attributes == other.attributes
+
+        override fun hashCode(): Int = dn.hashCode() * 31 + attributes.hashCode()
+
         override fun toString(): String = "AddRequest(dn='$dn', ${attributes.size} attrs)"
     }
 
@@ -161,6 +229,12 @@ public sealed class LdapProtocolOp {
     public class AddResponse(
         public val result: LdapResult,
     ) : LdapProtocolOp() {
+        override fun equals(other: Any?): Boolean =
+            other is AddResponse &&
+                result == other.result
+
+        override fun hashCode(): Int = result.hashCode()
+
         override fun toString(): String = "AddResponse($result)"
     }
 
@@ -168,6 +242,12 @@ public sealed class LdapProtocolOp {
     public class DelRequest(
         public val dn: String,
     ) : LdapProtocolOp() {
+        override fun equals(other: Any?): Boolean =
+            other is DelRequest &&
+                dn == other.dn
+
+        override fun hashCode(): Int = dn.hashCode()
+
         override fun toString(): String = "DelRequest(dn='$dn')"
     }
 
@@ -175,6 +255,12 @@ public sealed class LdapProtocolOp {
     public class DelResponse(
         public val result: LdapResult,
     ) : LdapProtocolOp() {
+        override fun equals(other: Any?): Boolean =
+            other is DelResponse &&
+                result == other.result
+
+        override fun hashCode(): Int = result.hashCode()
+
         override fun toString(): String = "DelResponse($result)"
     }
 
@@ -187,6 +273,15 @@ public sealed class LdapProtocolOp {
         public val deleteOldRdn: Boolean,
         public val newSuperior: String? = null,
     ) : LdapProtocolOp() {
+        override fun equals(other: Any?): Boolean =
+            other is ModifyDNRequest &&
+                dn == other.dn &&
+                newRdn == other.newRdn &&
+                deleteOldRdn == other.deleteOldRdn &&
+                newSuperior == other.newSuperior
+
+        override fun hashCode(): Int = dn.hashCode() * 31 + newRdn.hashCode() * 31 + deleteOldRdn.hashCode() * 31 + newSuperior.hashCode()
+
         override fun toString(): String = "ModifyDNRequest(dn='$dn', newRdn='$newRdn')"
     }
 
@@ -194,6 +289,12 @@ public sealed class LdapProtocolOp {
     public class ModifyDNResponse(
         public val result: LdapResult,
     ) : LdapProtocolOp() {
+        override fun equals(other: Any?): Boolean =
+            other is ModifyDNResponse &&
+                result == other.result
+
+        override fun hashCode(): Int = result.hashCode()
+
         override fun toString(): String = "ModifyDNResponse($result)"
     }
 
@@ -220,6 +321,12 @@ public sealed class LdapProtocolOp {
     public class CompareResponse(
         public val result: LdapResult,
     ) : LdapProtocolOp() {
+        override fun equals(other: Any?): Boolean =
+            other is CompareResponse &&
+                result == other.result
+
+        override fun hashCode(): Int = result.hashCode()
+
         override fun toString(): String = "CompareResponse($result)"
     }
 
@@ -231,159 +338,248 @@ public sealed class LdapProtocolOp {
     public class AbandonRequest(
         public val targetMessageId: Int,
     ) : LdapProtocolOp() {
+        override fun equals(other: Any?): Boolean =
+            other is AbandonRequest &&
+                targetMessageId == other.targetMessageId
+
+        override fun hashCode(): Int = targetMessageId.hashCode()
+
         override fun toString(): String = "AbandonRequest(targetMessageId=$targetMessageId)"
+    }
+
+    /**
+     * LDAP extended request (RFC 4511 §4.14 — `[APPLICATION 23] SEQUENCE`).
+     *
+     * @param requestName LDAPOID of the operation, e.g. StartTLS
+     *   `1.3.6.1.4.1.1466.20037`.
+     * @param requestValue Optional operation-specific value.
+     */
+    public class ExtendedRequest(
+        public val requestName: String,
+        public val requestValue: ByteArray? = null,
+    ) : LdapProtocolOp() {
+        override fun equals(other: Any?): Boolean =
+            other is ExtendedRequest &&
+                requestName == other.requestName &&
+                (requestValue?.contentEquals(other.requestValue) ?: (other.requestValue == null))
+
+        override fun hashCode(): Int = requestName.hashCode() * 31 + (requestValue?.contentHashCode() ?: 0)
+
+        override fun toString(): String = "ExtendedRequest($requestName)"
+    }
+
+    /**
+     * LDAP extended response (RFC 4511 §4.14 — `[APPLICATION 24] SEQUENCE`).
+     *
+     * Also carries unsolicited notifications (RFC 4511 §4.4) such as the
+     * server's Notice of Disconnection, which arrive with `messageID = 0`.
+     */
+    public class ExtendedResponse(
+        public val result: LdapResult,
+        public val responseName: String? = null,
+        public val responseValue: ByteArray? = null,
+    ) : LdapProtocolOp() {
+        override fun equals(other: Any?): Boolean =
+            other is ExtendedResponse &&
+                result == other.result &&
+                responseName == other.responseName &&
+                (responseValue?.contentEquals(other.responseValue) ?: (other.responseValue == null))
+
+        override fun hashCode(): Int =
+            result.hashCode() * 31 + responseName.hashCode() * 31 + (responseValue?.contentHashCode() ?: 0)
+
+        override fun toString(): String = "ExtendedResponse($result${if (responseName != null) ", $responseName" else ""})"
+    }
+
+    /**
+     * LDAP intermediate response (RFC 4511 §4.15 — `[APPLICATION 25] SEQUENCE`).
+     * Sent by servers while an extended operation is in progress.
+     */
+    public class IntermediateResponse(
+        public val responseName: String? = null,
+        public val responseValue: ByteArray? = null,
+    ) : LdapProtocolOp() {
+        override fun equals(other: Any?): Boolean =
+            other is IntermediateResponse &&
+                responseName == other.responseName &&
+                (responseValue?.contentEquals(other.responseValue) ?: (other.responseValue == null))
+
+        override fun hashCode(): Int = responseName.hashCode() * 31 + (responseValue?.contentHashCode() ?: 0)
+
+        override fun toString(): String = "IntermediateResponse(${responseName ?: "unnamed"})"
     }
 }
 
 internal fun BerWriter.writeProtocolOp(op: LdapProtocolOp) {
     when (op) {
         is LdapProtocolOp.BindRequest ->
+            // BindRequest ::= [APPLICATION 0] SEQUENCE — with IMPLICIT TAGS (RFC 4511 §4.1.1)
+            // the application tag REPLACES the universal SEQUENCE tag: no inner 0x30.
             writeTagged(BerTag.application(0)) {
-                writeSequence {
-                    writeInteger(op.version.toLong())
-                    writeUtf8String(op.name)
-                    writeAuthentication(op.authentication)
-                }
+                writeInteger(op.version.toLong())
+                writeLdapString(op.name)
+                writeAuthentication(op.authentication)
             }
         is LdapProtocolOp.BindResponse ->
             writeTagged(BerTag.application(1)) {
-                writeSequence {
-                    writeLdapResult(op.result)
-                    if (op.serverSaslCreds != null) {
-                        writeTagged(BerTag.contextSpecific(7, constructed = false)) {
-                            writeRawBytes(op.serverSaslCreds)
-                        }
+                writeLdapResult(op.result)
+                if (op.serverSaslCreds != null) {
+                    writeTagged(BerTag.contextSpecific(7, constructed = false)) {
+                        writeRawBytes(op.serverSaslCreds)
                     }
                 }
             }
         is LdapProtocolOp.UnbindRequest ->
             writeTagged(BerTag.application(2, constructed = false)) {
-                // No body — [APPLICATION 2] NULL has empty body
+                // UnbindRequest ::= [APPLICATION 2] NULL — implicit NULL, empty content.
             }
         is LdapProtocolOp.SearchRequest ->
             writeTagged(BerTag.application(3)) {
+                writeLdapString(op.baseDn)
+                writeEnumerated(op.scope.code.toLong())
+                writeEnumerated(op.derefAliases.code.toLong())
+                writeInteger(op.sizeLimit.toLong())
+                writeInteger(op.timeLimit.toLong())
+                writeBoolean(op.typesOnly)
+                writeFilter(op.filter)
+                // AttributeSelection ::= SEQUENCE OF selector LDAPDN — a named SEQUENCE
+                // field, so its universal SEQUENCE tag stays.
                 writeSequence {
-                    writeUtf8String(op.baseDn)
-                    writeInteger(op.scope.code.toLong())
-                    writeInteger(op.derefAliases.code.toLong())
-                    writeInteger(op.sizeLimit.toLong())
-                    writeInteger(op.timeLimit.toLong())
-                    writeBoolean(op.typesOnly)
-                    writeFilter(op.filter)
-                    writeSequence {
-                        for (a in op.attributes) writeUtf8String(a)
-                    }
+                    for (a in op.attributes) writeLdapString(a)
                 }
             }
         is LdapProtocolOp.SearchResultEntry ->
             writeTagged(BerTag.application(4)) {
+                writeLdapString(op.objectName)
                 writeSequence {
-                    writeUtf8String(op.objectName)
-                    writeSequence {
-                        for (pa in op.attributes) writePartialAttribute(pa)
-                    }
+                    for (pa in op.attributes) writePartialAttribute(pa)
                 }
             }
         is LdapProtocolOp.SearchResultDone ->
             writeTagged(BerTag.application(5)) {
-                writeSequence {
-                    writeLdapResult(op.result)
-                }
+                writeLdapResult(op.result)
             }
         is LdapProtocolOp.SearchResultReference ->
+            // [APPLICATION 19] IMPLICIT SEQUENCE OF LDAPURL — application tag replaces SEQUENCE.
             writeTagged(BerTag.application(19)) {
-                // [APPLICATION 19] IMPLICIT SEQUENCE OF LDAPURL — the application tag
-                // replaces the SEQUENCE tag, so the body is the URIs themselves (no inner wrapper).
-                for (u in op.uris) writeUtf8String(u)
+                for (u in op.uris) writeLdapString(u)
             }
         is LdapProtocolOp.ModifyRequest ->
             writeTagged(BerTag.application(6)) {
+                writeLdapString(op.dn)
                 writeSequence {
-                    writeUtf8String(op.dn)
-                    writeSequence {
-                        for (m in op.changes) {
-                            writeSequence {
-                                writeInteger(m.operation.code.toLong())
-                                writePartialAttribute(m.attribute)
-                            }
+                    for (m in op.changes) {
+                        writeSequence {
+                            writeEnumerated(m.operation.code.toLong())
+                            writePartialAttribute(m.attribute)
                         }
                     }
                 }
             }
         is LdapProtocolOp.ModifyResponse ->
             writeTagged(BerTag.application(7)) {
-                writeSequence {
-                    writeLdapResult(op.result)
-                }
+                writeLdapResult(op.result)
             }
         is LdapProtocolOp.AddRequest ->
             writeTagged(BerTag.application(8)) {
+                writeLdapString(op.dn)
                 writeSequence {
-                    writeUtf8String(op.dn)
-                    writeSequence {
-                        for (pa in op.attributes) writePartialAttribute(pa)
-                    }
+                    for (pa in op.attributes) writePartialAttribute(pa)
                 }
             }
         is LdapProtocolOp.AddResponse ->
             writeTagged(BerTag.application(9)) {
-                writeSequence {
-                    writeLdapResult(op.result)
-                }
+                writeLdapResult(op.result)
             }
         is LdapProtocolOp.DelRequest ->
-            writeTagged(BerTag.application(10)) {
-                writeSequence {
-                    writeUtf8String(op.dn)
-                }
+            // DelRequest ::= [APPLICATION 10] LDAPDN — implicit OCTET STRING: the
+            // application tag replaces it, so the body is the raw DN bytes.
+            writeTagged(BerTag.application(10, constructed = false)) {
+                writeRawBytes(op.dn.encodeToByteArray())
             }
         is LdapProtocolOp.DelResponse ->
             writeTagged(BerTag.application(11)) {
-                writeSequence {
-                    writeLdapResult(op.result)
-                }
+                writeLdapResult(op.result)
             }
         is LdapProtocolOp.ModifyDNRequest ->
             writeTagged(BerTag.application(12)) {
-                writeSequence {
-                    writeUtf8String(op.dn)
-                    writeUtf8String(op.newRdn)
-                    writeBoolean(op.deleteOldRdn)
-                    if (op.newSuperior != null) {
-                        // [0] IMPLICIT LDAPDN — replaces the UTF8String tag, so primitive.
-                        writeTagged(BerTag.contextSpecific(0, constructed = false)) {
-                            writeRawBytes(op.newSuperior.encodeToByteArray())
-                        }
+                writeLdapString(op.dn)
+                writeLdapString(op.newRdn)
+                writeBoolean(op.deleteOldRdn)
+                if (op.newSuperior != null) {
+                    // newSuperior [0] LDAPDN OPTIONAL — implicit OCTET STRING: primitive.
+                    writeTagged(BerTag.contextSpecific(0, constructed = false)) {
+                        writeRawBytes(op.newSuperior.encodeToByteArray())
                     }
                 }
             }
         is LdapProtocolOp.ModifyDNResponse ->
             writeTagged(BerTag.application(13)) {
-                writeSequence {
-                    writeLdapResult(op.result)
-                }
+                writeLdapResult(op.result)
             }
         is LdapProtocolOp.CompareRequest ->
             writeTagged(BerTag.application(14)) {
+                writeLdapString(op.dn)
+                // ava: AttributeValueAssertion ::= SEQUENCE { ... } — a NAMED field, so its
+                // universal SEQUENCE tag stays (unlike the CHOICE alternatives in Filter).
                 writeSequence {
-                    writeUtf8String(op.dn)
-                    // [3] IMPLICIT AttributeValueAssertion — the [3] tag replaces the SEQUENCE tag,
-                    // so body contains the assertion fields directly (type + value, no inner SEQUENCE).
-                    writeTagged(BerTag.contextSpecific(3, constructed = true)) {
-                        writeOctetString(op.attribute.encodeToByteArray())
-                        writeOctetString(op.value)
-                    }
+                    writeLdapString(op.attribute)
+                    writeOctetString(op.value)
                 }
             }
         is LdapProtocolOp.CompareResponse ->
             writeTagged(BerTag.application(15)) {
-                writeSequence {
-                    writeLdapResult(op.result)
-                }
+                writeLdapResult(op.result)
             }
         is LdapProtocolOp.AbandonRequest ->
+            // AbandonRequest ::= [APPLICATION 16] MessageID — implicit INTEGER: primitive tag,
+            // body is the two's-complement content only (no inner INTEGER TLV).
             writeTagged(BerTag.application(16, constructed = false)) {
-                writeInteger(op.targetMessageId.toLong())
+                writeRawBytes(BerWriter.integerContentBytes(op.targetMessageId.toLong()))
+            }
+        is LdapProtocolOp.ExtendedRequest ->
+            writeTagged(BerTag.application(23)) {
+                // requestName [0] LDAPOID — implicit OCTET STRING: primitive.
+                writeTagged(BerTag.contextSpecific(0, constructed = false)) {
+                    writeRawBytes(op.requestName.encodeToByteArray())
+                }
+                if (op.requestValue != null) {
+                    // requestValue [1] OCTET STRING OPTIONAL — implicit: primitive.
+                    writeTagged(BerTag.contextSpecific(1, constructed = false)) {
+                        writeRawBytes(op.requestValue)
+                    }
+                }
+            }
+        is LdapProtocolOp.ExtendedResponse ->
+            // [APPLICATION 24] SEQUENCE { COMPONENTS OF LDAPResult,
+            //                             responseName [10] LDAPOID OPTIONAL,
+            //                             responseValue [11] OCTET STRING OPTIONAL }
+            writeTagged(BerTag.application(24)) {
+                writeLdapResult(op.result)
+                if (op.responseName != null) {
+                    writeTagged(BerTag.contextSpecific(10, constructed = false)) {
+                        writeRawBytes(op.responseName.encodeToByteArray())
+                    }
+                }
+                if (op.responseValue != null) {
+                    writeTagged(BerTag.contextSpecific(11, constructed = false)) {
+                        writeRawBytes(op.responseValue)
+                    }
+                }
+            }
+        is LdapProtocolOp.IntermediateResponse ->
+            // [APPLICATION 25] SEQUENCE { responseName [0] OPTIONAL, responseValue [1] OPTIONAL }
+            writeTagged(BerTag.application(25)) {
+                if (op.responseName != null) {
+                    writeTagged(BerTag.contextSpecific(0, constructed = false)) {
+                        writeRawBytes(op.responseName.encodeToByteArray())
+                    }
+                }
+                if (op.responseValue != null) {
+                    writeTagged(BerTag.contextSpecific(1, constructed = false)) {
+                        writeRawBytes(op.responseValue)
+                    }
+                }
             }
     }
 }
@@ -391,161 +587,176 @@ internal fun BerWriter.writeProtocolOp(op: LdapProtocolOp) {
 internal fun BerReader.readProtocolOp(): LdapProtocolOp {
     val tag = readTag()
     val length = readLength()
+    // Contents of the element: for constructed ops these are the SEQUENCE fields
+    // directly (the application tag replaced the SEQUENCE tag), for primitive ops
+    // (DelRequest, AbandonRequest) they are the implicit string/integer body.
     val bodyBytes = source.readByteArray(length)
-    val r = BerReader(kotlinx.io.Buffer().apply { write(bodyBytes) })
+    val r = BerReader(Buffer().apply { write(bodyBytes) })
     return when (tag.number) {
         0 ->
-            r.seq {
-                LdapProtocolOp.BindRequest(
-                    version = readInteger().toInt(),
-                    name = readUtf8String(),
-                    authentication = readAuthentication(),
-                )
-            }
+            LdapProtocolOp.BindRequest(
+                version = r.readInteger().toInt(),
+                name = r.readLdapString(),
+                authentication = r.readAuthentication(),
+            )
         1 ->
-            r.seq {
-                LdapProtocolOp.BindResponse(
-                    result = readLdapResult(),
-                    serverSaslCreds =
-                        if (source.exhausted()) {
-                            null
-                        } else {
-                            readTypedBytes(
-                                BerTag.contextSpecific(7, constructed = false),
-                            )
-                        },
-                )
-            }
+            LdapProtocolOp.BindResponse(
+                result = r.readLdapResult(),
+                serverSaslCreds =
+                    if (r.hasMore()) {
+                        r.readTypedBytes(BerTag.contextSpecific(7, constructed = false))
+                    } else {
+                        null
+                    },
+            )
         2 -> LdapProtocolOp.UnbindRequest
         3 ->
-            r.seq {
-                LdapProtocolOp.SearchRequest(
-                    baseDn = readUtf8String(),
-                    scope = SearchScope.fromCode(readInteger().toInt()),
-                    derefAliases = DerefAliases.fromCode(readInteger().toInt()),
-                    sizeLimit = readInteger().toInt(),
-                    timeLimit = readInteger().toInt(),
-                    typesOnly = readBoolean(),
-                    filter = readFilter(),
-                    attributes =
-                        seq {
-                            val list = mutableListOf<String>()
-                            while (!source.exhausted()) list.add(readUtf8String())
-                            list
-                        },
-                )
-            }
+            LdapProtocolOp.SearchRequest(
+                baseDn = r.readLdapString(),
+                scope = SearchScope.fromCode(r.readEnumerated().toInt()),
+                derefAliases = DerefAliases.fromCode(r.readEnumerated().toInt()),
+                sizeLimit = r.readInteger().toInt(),
+                timeLimit = r.readInteger().toInt(),
+                typesOnly = r.readBoolean(),
+                filter = r.readFilter(),
+                attributes =
+                    r.seq {
+                        val list = mutableListOf<String>()
+                        while (!source.exhausted()) list.add(readLdapString())
+                        list
+                    },
+            )
         4 ->
-            r.seq {
-                LdapProtocolOp.SearchResultEntry(
-                    objectName = readUtf8String(),
-                    attributes =
-                        seq {
-                            val list = mutableListOf<PartialAttribute>()
-                            while (!source.exhausted()) list.add(readPartialAttribute())
-                            list
-                        },
-                )
-            }
-        5 ->
-            r.seq {
-                LdapProtocolOp.SearchResultDone(readLdapResult())
-            }
+            LdapProtocolOp.SearchResultEntry(
+                objectName = r.readLdapString(),
+                attributes =
+                    r.seq {
+                        val list = mutableListOf<PartialAttribute>()
+                        while (!source.exhausted()) list.add(readPartialAttribute())
+                        list
+                    },
+            )
+        5 -> LdapProtocolOp.SearchResultDone(r.readLdapResult())
         19 -> {
-            // [APPLICATION 19] IMPLICIT SEQUENCE OF LDAPURL — no inner SEQUENCE wrapper.
             val uris = mutableListOf<String>()
-            while (!r.source.exhausted()) uris.add(r.readUtf8String())
+            while (r.hasMore()) uris.add(r.readLdapString())
             LdapProtocolOp.SearchResultReference(uris)
         }
         6 ->
-            r.seq {
-                LdapProtocolOp.ModifyRequest(
-                    dn = readUtf8String(),
-                    changes =
-                        seq {
-                            val list = mutableListOf<Modification>()
-                            while (!source.exhausted()) {
-                                val m =
-                                    seq {
-                                        Modification(
-                                            operation = ChangeOperation.fromCode(readInteger().toInt()),
-                                            attribute = readPartialAttribute(),
-                                        )
-                                    }
-                                list.add(m)
-                            }
-                            list
-                        },
-                )
-            }
-        7 ->
-            r.seq {
-                LdapProtocolOp.ModifyResponse(readLdapResult())
-            }
+            LdapProtocolOp.ModifyRequest(
+                dn = r.readLdapString(),
+                changes =
+                    r.seq {
+                        val list = mutableListOf<Modification>()
+                        while (!source.exhausted()) {
+                            list.add(
+                                seq {
+                                    Modification(
+                                        operation = ChangeOperation.fromCode(readEnumerated().toInt()),
+                                        attribute = readPartialAttribute(),
+                                    )
+                                },
+                            )
+                        }
+                        list
+                    },
+            )
+        7 -> LdapProtocolOp.ModifyResponse(r.readLdapResult())
         8 ->
-            r.seq {
-                LdapProtocolOp.AddRequest(
-                    dn = readUtf8String(),
-                    attributes =
-                        seq {
-                            val list = mutableListOf<PartialAttribute>()
-                            while (!source.exhausted()) list.add(readPartialAttribute())
-                            list
-                        },
-                )
-            }
-        9 ->
-            r.seq {
-                LdapProtocolOp.AddResponse(readLdapResult())
-            }
+            LdapProtocolOp.AddRequest(
+                dn = r.readLdapString(),
+                attributes =
+                    r.seq {
+                        val list = mutableListOf<PartialAttribute>()
+                        while (!source.exhausted()) list.add(readPartialAttribute())
+                        list
+                    },
+            )
+        9 -> LdapProtocolOp.AddResponse(r.readLdapResult())
         10 ->
-            r.seq {
-                LdapProtocolOp.DelRequest(dn = readUtf8String())
-            }
-        11 ->
-            r.seq {
-                LdapProtocolOp.DelResponse(readLdapResult())
-            }
+            // DelRequest ::= [APPLICATION 10] LDAPDN — body is the raw DN bytes.
+            LdapProtocolOp.DelRequest(bodyBytes.decodeToString())
+        11 -> LdapProtocolOp.DelResponse(r.readLdapResult())
         12 ->
-            r.seq {
-                LdapProtocolOp.ModifyDNRequest(
-                    dn = readUtf8String(),
-                    newRdn = readUtf8String(),
-                    deleteOldRdn = readBoolean(),
-                    // [0] IMPLICIT LDAPDN — primitive, body is raw UTF-8 bytes (no length prefix inside).
-                    newSuperior =
-                        if (source.exhausted()) {
-                            null
-                        } else {
-                            seq(BerTag.contextSpecific(0, constructed = false)) {
-                                source.readByteArray().decodeToString()
-                            }
-                        },
-                )
-            }
-        13 ->
-            r.seq {
-                LdapProtocolOp.ModifyDNResponse(readLdapResult())
-            }
-        14 ->
-            r.seq {
-                val dn = readUtf8String()
-                val ava =
-                    seq(BerTag.contextSpecific(3, constructed = true)) {
-                        val attrBytes = readTypedBytes(BerTag.OCTET_STRING)
-                        val valBytes = readTypedBytes(BerTag.OCTET_STRING)
-                        attrBytes.decodeToString() to valBytes
-                    }
-                LdapProtocolOp.CompareRequest(dn, ava.first, ava.second)
-            }
-        15 ->
-            r.seq {
-                LdapProtocolOp.CompareResponse(readLdapResult())
-            }
-        16 -> {
-            // AbandonRequest: [APPLICATION 16] MessageID (primitive, body is INTEGER)
-            LdapProtocolOp.AbandonRequest(r.readInteger().toInt())
+            LdapProtocolOp.ModifyDNRequest(
+                dn = r.readLdapString(),
+                newRdn = r.readLdapString(),
+                deleteOldRdn = r.readBoolean(),
+                // newSuperior [0] IMPLICIT LDAPDN — primitive; contents are raw DN bytes.
+                newSuperior =
+                    if (r.hasMore()) {
+                        r.readTypedBytes(BerTag.contextSpecific(0, constructed = false)).decodeToString()
+                    } else {
+                        null
+                    },
+            )
+        13 -> LdapProtocolOp.ModifyDNResponse(r.readLdapResult())
+        14 -> {
+            val dn = r.readLdapString()
+            // ava: AttributeValueAssertion ::= SEQUENCE { attributeDescription, assertionValue }
+            // — a named SEQUENCE field, so its universal SEQUENCE tag stays.
+            val ava =
+                r.seq {
+                    readLdapString() to readOctetString()
+                }
+            LdapProtocolOp.CompareRequest(dn, ava.first, ava.second)
         }
-        else -> error("Unknown LDAP protocol op tag: $tag")
+        15 -> LdapProtocolOp.CompareResponse(r.readLdapResult())
+        16 -> {
+            // AbandonRequest ::= [APPLICATION 16] MessageID — body is raw integer content.
+            var v = 0L
+            for (b in bodyBytes) v = (v shl 8) or (b.toLong() and 0xFF)
+            if (bodyBytes.isNotEmpty() && (bodyBytes[0].toInt() and 0x80) != 0) {
+                v = v or (-1L shl (bodyBytes.size * 8))
+            }
+            LdapProtocolOp.AbandonRequest(v.toInt())
+        }
+        23 -> {
+            var requestName: String? = null
+            var requestValue: ByteArray? = null
+            while (r.hasMore()) {
+                when (r.peekTag()) {
+                    BerTag.contextSpecific(0, constructed = false) ->
+                        requestName =
+                            r.readTypedBytes(BerTag.contextSpecific(0, constructed = false)).decodeToString()
+                    BerTag.contextSpecific(1, constructed = false) ->
+                        requestValue = r.readTypedBytes(BerTag.contextSpecific(1, constructed = false))
+                    else -> r.skipElement()
+                }
+            }
+            LdapProtocolOp.ExtendedRequest(requestName ?: error("ExtendedRequest without requestName"), requestValue)
+        }
+        24 -> {
+            val result = r.readLdapResult()
+            var responseName: String? = null
+            var responseValue: ByteArray? = null
+            while (r.hasMore()) {
+                when (r.peekTag()) {
+                    BerTag.contextSpecific(10, constructed = false) ->
+                        responseName =
+                            r.readTypedBytes(BerTag.contextSpecific(10, constructed = false)).decodeToString()
+                    BerTag.contextSpecific(11, constructed = false) ->
+                        responseValue = r.readTypedBytes(BerTag.contextSpecific(11, constructed = false))
+                    else -> r.skipElement()
+                }
+            }
+            LdapProtocolOp.ExtendedResponse(result, responseName, responseValue)
+        }
+        25 -> {
+            var responseName: String? = null
+            var responseValue: ByteArray? = null
+            while (r.hasMore()) {
+                when (r.peekTag()) {
+                    BerTag.contextSpecific(0, constructed = false) ->
+                        responseName =
+                            r.readTypedBytes(BerTag.contextSpecific(0, constructed = false)).decodeToString()
+                    BerTag.contextSpecific(1, constructed = false) ->
+                        responseValue = r.readTypedBytes(BerTag.contextSpecific(1, constructed = false))
+                    else -> r.skipElement()
+                }
+            }
+            LdapProtocolOp.IntermediateResponse(responseName, responseValue)
+        }
+        else -> error("Unsupported LDAP protocol op tag: $tag")
     }
 }

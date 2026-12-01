@@ -92,6 +92,13 @@ public class BerTag(
         public val SEQUENCE: BerTag = BerTag(TagClass.Universal, true, 0x10)
         public val SET: BerTag = BerTag(TagClass.Universal, true, 0x11)
 
+        /**
+         * `ENUMERATED` (X.690 §11.3), tag 0x0A. Content octets are identical to
+         * INTEGER. LDAP uses it for `resultCode`, `scope`, `derefAliases` and
+         * the Modify `operation` field.
+         */
+        public val ENUMERATED: BerTag = BerTag(TagClass.Universal, false, 0x0A)
+
         /** LDAP message-type tags (APPLICATION, constructed, 0..N) — RFC 4511 §4.2. */
         public fun application(
             number: Int,

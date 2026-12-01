@@ -101,6 +101,16 @@ detekt {
     config.setFrom("config/detekt/detekt.yml")
 }
 
+// Integration tests (jvmTest/*) are JUnit 5 based, and are gated behind a system
+// property. Forward the Gradle property of the same name so the flag actually reaches
+// the test JVM: `./gradlew jvmTest -Pkldap.integration.enabled=true`.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    useJUnitPlatform()
+    providers.gradleProperty("kldap.integration.enabled")
+        .orNull
+        ?.let { systemProperty("kldap.integration.enabled", it) }
+}
+
 dokka {
     moduleName.set("kldap")
 }

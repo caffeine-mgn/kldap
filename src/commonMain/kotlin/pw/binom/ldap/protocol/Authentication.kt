@@ -67,7 +67,7 @@ internal fun BerWriter.writeAuthentication(auth: Authentication) {
                 // [3] IMPLICIT SaslCredentials (RFC 4511 §4.2 + IMPLICIT TAGS §4.1):
                 // the [3] tag replaces the underlying SEQUENCE tag, so the body contains
                 // the SEQUENCE fields directly (no inner SEQUENCE wrapper).
-                writeUtf8String(auth.mechanism)
+                writeLdapString(auth.mechanism)
                 if (auth.credentials != null) writeOctetString(auth.credentials)
             }
     }
@@ -88,7 +88,7 @@ internal fun BerReader.readAuthentication(): Authentication {
         3 -> {
             require(tag.constructed) { "SASL authentication must be constructed, got $tag" }
             // Body contains mechanism (UTF8String) followed by optional credentials (OCTET STRING)
-            val mechanism = r.readUtf8String()
+            val mechanism = r.readLdapString()
             val credentials =
                 if (r.source.exhausted()) null else r.readTypedBytes(BerTag.OCTET_STRING)
             Authentication.Sasl(mechanism, credentials)

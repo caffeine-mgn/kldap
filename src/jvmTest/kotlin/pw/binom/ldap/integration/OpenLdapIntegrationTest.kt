@@ -15,16 +15,17 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
- * End-to-end tests against a real OpenLDAP server (Bitnami image).
+ * End-to-end tests against a real OpenLDAP server (bitnamilegacy image).
  *
  * Skipped by default. To run locally:
  * - Docker or Podman must be running.
- * - Pass `-Dkldap.integration.enabled=true` to gradle.
- * - The first run will pull `bitnami/openldap:latest` (~100 MB).
+ * - Pass `-Pkldap.integration.enabled=true` to gradle (the property is forwarded to the
+ *   test JVM as a system property by `build.gradle.kts`).
+ * - The first run pulls `bitnamilegacy/openldap:2.6.10-debian-12-r4` (~100 MB).
  *
  * Usage:
  * ```
- * ./gradlew jvmTest -Dkldap.integration.enabled=true
+ * ./gradlew jvmTest -Pkldap.integration.enabled=true
  * ```
  */
 @EnabledIfSystemProperty(named = "kldap.integration.enabled", matches = "true")
@@ -32,7 +33,7 @@ class OpenLdapIntegrationTest {
 
     @Test
     fun bindAsAdmin() = runBlocking {
-        OpenLdapContainer().use { ldap ->
+        OpenLdapContainer.started().use { ldap ->
             val client = LdapClient.connect(
                 LdapConnectionConfig().apply {
                     host = ldap.containerHost
@@ -50,7 +51,7 @@ class OpenLdapIntegrationTest {
 
     @Test
     fun bindInvalidCredentials() = runBlocking {
-        OpenLdapContainer().use { ldap ->
+        OpenLdapContainer.started().use { ldap ->
             val client = LdapClient.connect(
                 LdapConnectionConfig().apply {
                     host = ldap.containerHost
@@ -68,7 +69,7 @@ class OpenLdapIntegrationTest {
 
     @Test
     fun addAndSearchUser() = runBlocking {
-        OpenLdapContainer().use { ldap ->
+        OpenLdapContainer.started().use { ldap ->
             val client = LdapClient.connect(
                 LdapConnectionConfig().apply {
                     host = ldap.containerHost

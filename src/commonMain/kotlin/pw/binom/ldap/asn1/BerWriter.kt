@@ -2,6 +2,7 @@ package pw.binom.ldap.asn1
 
 import kotlinx.io.Buffer
 import kotlinx.io.Sink
+import kotlinx.io.readByteArray
 
 /**
  * Streaming encoder for BER (Basic Encoding Rules) elements (X.690 §8).
@@ -76,37 +77,39 @@ public class BerWriter(
      */
     public fun writeInteger(value: Long) {
         writeTag(BerTag.INTEGER)
-        if (value == 0L) {
-            writeLength(1)
-            sink.writeByte(0)
-            return
-        }
-        // Render as 8 big-endian bytes, then strip leading 0x00 (or 0xFF if negative).
-        val bytes = ByteArray(8)
-        var v = value
-        for (i in 7 downTo 0) {
-            bytes[i] = (v and 0xFF).toByte()
-            v = v ushr 8
-        }
-        var start = 0
-        if (value > 0) {
-            while (start < 7 &&
-                bytes[start].toInt() == 0 &&
-                (bytes[start + 1].toInt() and 0x80) == 0
-            ) {
-                start++
-            }
-        } else {
-            while (start < 7 &&
-                bytes[start].toInt() and 0xFF == 0xFF &&
-                (bytes[start + 1].toInt() and 0x80) != 0
-            ) {
-                start++
-            }
-        }
-        val out = bytes.copyOfRange(start, 8)
-        writeLength(out.size)
-        sink.write(out)
+        writeIntegerContent(value)
+    }
+
+    /**
+     * Writes `ENUMERATED` (X.690 §11.3): the tag differs from [writeInteger]
+     * only in the identifier octet (0x0A vs 0x02).
+     */
+    public fun writeEnumerated(value: Long) {
+        writeTag(BerTag.ENUMERATED)
+        writeIntegerContent(value)
+    }
+
+    /**
+     * Writes the INTEGER content octets (length + value) without the INTEGER's
+     * own tag. Needed for IMPLICIT-tagged integer types such as
+     * `AbandonRequest ::= [APPLICATION 16] MessageID`, where the application tag
+     * replaces the universal INTEGER tag.
+     */
+    public fun writeIntegerContent(value: Long) {
+        val content = integerContentBytes(value)
+        writeLength(content.size)
+        sink.write(content)
+    }
+
+    /**
+     * Writes `LDAPString` (RFC 4511 §4.1.2: `LDAPString ::= OCTET STRING`,
+     * UTF-8 encoded) — e.g. DNs and diagnostic messages.
+     *
+     * The universal tag is OCTET STRING (0x04), *not* UTF8String: UTF8String is
+     * accepted by some servers but is not what RFC 4511 specifies.
+     */
+    public fun writeLdapString(value: String) {
+        writeOctetString(value.encodeToByteArray())
     }
 
     /** Writes `OCTET STRING` (X.690 §11.4) with the given raw payload. */
@@ -230,6 +233,45 @@ public class BerWriter(
         public fun create(): Pair<BerWriter, Buffer> {
             val buffer = Buffer()
             return BerWriter(buffer) to buffer
+        }
+
+        /**
+         * Minimal two's-complement content octets of [value] (X.690 §8.3).
+         * Leading 0x00 / 0xFF padding is stripped, but a sign-extension byte is
+         * retained where dropping it would flip the sign.
+         */
+        public fun integerContentBytes(value: Long): ByteArray {
+            if (value == 0L) return byteArrayOf(0)
+            val bytes = ByteArray(8)
+            var v = value
+            for (i in 7 downTo 0) {
+                bytes[i] = (v and 0xFF).toByte()
+                v = v ushr 8
+            }
+            var start = 0
+            if (value > 0) {
+                while (start < 7 &&
+                    bytes[start].toInt() == 0 &&
+                    (bytes[start + 1].toInt() and 0x80) == 0
+                ) {
+                    start++
+                }
+            } else {
+                while (start < 7 &&
+                    bytes[start].toInt() and 0xFF == 0xFF &&
+                    (bytes[start + 1].toInt() and 0x80) != 0
+                ) {
+                    start++
+                }
+            }
+            return bytes.copyOfRange(start, 8)
+        }
+
+        /** Convenience: writes into a fresh buffer and returns the encoded bytes. */
+        public fun encode(block: BerWriter.() -> Unit): ByteArray {
+            val buffer = Buffer()
+            BerWriter(buffer).block()
+            return buffer.readByteArray()
         }
     }
 }

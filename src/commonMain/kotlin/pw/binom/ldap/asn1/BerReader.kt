@@ -145,6 +145,71 @@ public class BerReader(
     }
 
     /**
+     * Reads `ENUMERATED` (X.690 §11.3) — used by LDAP for `resultCode`, `scope`,
+     * `derefAliases` and the Modify `operation` field.
+     *
+     * INTEGER is accepted too: the two share identical content octets and servers
+     * are not unanimous about which tag they emit.
+     */
+    public fun readEnumerated(): Long {
+        val tag = readTag()
+        require(tag == BerTag.ENUMERATED || tag == BerTag.INTEGER) {
+            "Expected ENUMERATED (or INTEGER), got $tag"
+        }
+        return readIntegerContent()
+    }
+
+    /**
+     * Reads INTEGER/ENUMERATED content octets when the tag was consumed already
+     * (as with IMPLICIT-tagged integers, e.g. `AbandonRequest ::= [APPLICATION 16] MessageID`).
+     */
+    public fun readIntegerContent(): Long {
+        val len = readLength()
+        require(len in 1..8) { "BER INTEGER length out of range: $len" }
+        val bytes = source.readByteArray(len)
+        pendingValueBytes = 0
+        var value = 0L
+        for (b in bytes) value = (value shl 8) or (b.toLong() and 0xFF)
+        if (len < 8 && (bytes[0].toInt() and 0x80) != 0) {
+            value = value or (-1L shl (len * 8))
+        }
+        return value
+    }
+
+    /**
+     * Reads `LDAPString` (RFC 4511 §4.1.2 — `LDAPString ::= OCTET STRING`,
+     * UTF-8 encoded) as used for DNs, diagnostic messages and attribute descriptions.
+     *
+     * Both OCTET STRING (what the RFC specifies) and UTF8String (common in the
+     * wild, and what this library used to emit) are accepted.
+     */
+    public fun readLdapString(): String {
+        val tag = readTag()
+        require(tag == BerTag.OCTET_STRING || tag == BerTag.UTF8_STRING) {
+            "Expected OCTET STRING or UTF8String for LDAPString, got $tag"
+        }
+        val len = readLength()
+        val bytes = source.readByteArray(len)
+        pendingValueBytes = 0
+        return bytes.decodeToString()
+    }
+
+    /**
+     * Reads the value of an IMPLICIT-tagged `LDAPString` — the caller has already
+     * consumed the replacing tag (e.g. `DelRequest ::= [APPLICATION 10] LDAPDN`,
+     * where the application tag stands in for OCTET STRING).
+     */
+    public fun readLdapStringContent(): String {
+        val len = readLength()
+        val bytes = source.readByteArray(len)
+        pendingValueBytes = 0
+        return bytes.decodeToString()
+    }
+
+    /** True when the next element is not yet consumed. */
+    public fun hasMore(): Boolean = !source.exhausted()
+
+    /**
      * Reads the next element as an `OCTET STRING` (X.690 §11.4).
      * Returns the raw payload as a `ByteArray`.
      */

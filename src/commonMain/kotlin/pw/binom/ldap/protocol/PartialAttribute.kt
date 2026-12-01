@@ -36,7 +36,7 @@ public class PartialAttribute(
 
 internal fun BerWriter.writePartialAttribute(pa: PartialAttribute) {
     writeSequence {
-        writeUtf8String(pa.type)
+        writeLdapString(pa.type)
         writeSequence(BerTag.SET) {
             for (v in pa.values) writeOctetString(v)
         }
@@ -45,7 +45,7 @@ internal fun BerWriter.writePartialAttribute(pa: PartialAttribute) {
 
 internal fun BerReader.readPartialAttribute(): PartialAttribute =
     seq {
-        val type = readUtf8String()
+        val type = readLdapString()
         val values = mutableListOf<ByteArray>()
         seq(BerTag.SET) {
             while (!source.exhausted()) {

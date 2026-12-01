@@ -148,7 +148,10 @@ class LdapConnectionTest {
         blockServer: Boolean = false,
         block: suspend (port: Int) -> Unit,
     ) = coroutineScope {
-        val serverSelector = SelectorManager(coroutineContext)
+        // Detached from the test scope's Job: SelectorManager inherits the Job from its
+        // context and SelectorManager.close() does not reliably complete it on macOS,
+        // so binding it to this coroutineScope would make the scope never return.
+        val serverSelector = SelectorManager(Dispatchers.Default)
         val serverSocket = aSocket(serverSelector).tcp().bind("127.0.0.1", 0)
         val port = (serverSocket.localAddress as InetSocketAddress).port
 

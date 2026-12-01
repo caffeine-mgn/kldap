@@ -7,11 +7,19 @@ import java.util.UUID
 
 /**
  * Bitnami OpenLDAP test container. Disabled by default — only runs
- * when an actual Docker/Podman daemon is available AND the developer
- * removes the @Disabled annotation (or sets
- * `kldap.integration.enabled=true` system property).
+ * when an actual Docker/Podman daemon is available AND the integration gate
+ * system property `kldap.integration.enabled=true` is set (see the test class).
  *
- * Image: `bitnami/openldap:latest`
+ * Image: `bitnamilegacy/openldap:2.6.10-debian-12-r4`.
+ *
+ * NB: the old `bitnami/openldap` repository is empty on Docker Hub since the 2025
+ * Bitnami catalog restructuring, and `bitnamilegacy/openldap` has no `latest` tag —
+ * pin an explicit version.
+ *
+ * NB: this is a plain [GenericContainer]. Testcontainers only auto-starts fields
+ * annotated with `@Container`; when you instantiate it directly you must call
+ * `start()` (or use [started]) before touching mapped ports.
+ *
  * Default credentials:
  *   admin: admin
  *   password: adminpassword
@@ -20,7 +28,7 @@ import java.util.UUID
  */
 @Testcontainers
 class OpenLdapContainer : GenericContainer<OpenLdapContainer>(
-    "bitnami/openldap:latest",
+    IMAGE,
 ) {
     init {
         withEnv("LDAP_ADMIN_USERNAME", "admin")
@@ -38,11 +46,27 @@ class OpenLdapContainer : GenericContainer<OpenLdapContainer>(
 
     val ldapPort: Int get() = getMappedPort(1389)
     val containerHost: String get() = this.host
-    val adminDn: String get() = "cn=admin,dc=example,dc=org"
+    val baseDn: String get() = "dc=example,dc=org"
+    val adminDn: String get() = "cn=admin,$baseDn"
     val adminPassword: String get() = "adminpassword"
-    val userDn: String get() = "cn=users,dc=example,dc=org"
-    val usersBaseDn: String get() = "ou=users,dc=example,dc=org"
+    val userDn: String get() = "cn=users,$baseDn"
+    val usersBaseDn: String get() = "ou=users,$baseDn"
     val uniqueSuffix: String = UUID.randomUUID().toString().take(8)
     val testUserDn: String get() = "uid=$uniqueSuffix,$usersBaseDn"
     val testUserPassword: String get() = "secret"
+
+    /** DN of a user entry by uid, under the users OU. */
+    fun userDnOf(uid: String): String = "uid=$uid,$usersBaseDn"
+
+    companion object {
+        /** Pinned on purpose — see class KDoc. */
+        const val IMAGE = "bitnamilegacy/openldap:2.6.10-debian-12-r4"
+
+        /**
+         * Starts a container and returns it ready for use (mapped ports available).
+         * Combine with `use` so the container is always stopped:
+         * `OpenLdapContainer.started().use { ... }`.
+         */
+        fun started(): OpenLdapContainer = OpenLdapContainer().apply { start() }
+    }
 }

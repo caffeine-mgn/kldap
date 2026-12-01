@@ -39,10 +39,11 @@ public data class LdapMessage(
             writeInteger(messageId.toLong())
             writeProtocolOp(op)
             if (controls.isNotEmpty()) {
+                // controls [0] Controls OPTIONAL; Controls ::= SEQUENCE OF Control, and
+                // IMPLICIT TAGS means [0] REPLACES the SEQUENCE tag: the Control SEQUENCEs
+                // sit directly inside the [0] element.
                 writeTagged(BerTag.contextSpecific(0, constructed = true)) {
-                    writeSequence {
-                        for (c in controls) writeControl(c)
-                    }
+                    for (c in controls) writeControl(c)
                 }
             }
         }
@@ -60,12 +61,11 @@ public data class LdapMessage(
                     if (source.exhausted()) {
                         emptyList()
                     } else {
+                        // [0] IMPLICIT SEQUENCE OF Control — Control SEQUENCEs directly inside.
                         seq(BerTag.contextSpecific(0, constructed = true)) {
-                            seq(BerTag.SEQUENCE) {
-                                val list = mutableListOf<Control>()
-                                while (!source.exhausted()) list.add(readControl())
-                                list
-                            }
+                            val list = mutableListOf<Control>()
+                            while (!source.exhausted()) list.add(readControl())
+                            list
                         }
                     }
                 LdapMessage(messageId, op, controls)

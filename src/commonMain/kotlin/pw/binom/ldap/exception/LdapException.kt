@@ -112,7 +112,7 @@ public class ReferralException(
 public class LdapProtocolException(
     result: LdapResult,
     detail: String,
-) : LdapException(result.resultCode, result.matchedDn, "${result.diagnosticMessage ?: ""} [$detail]") {
+) : LdapException(result.resultCode, result.matchedDn, "${result.diagnosticMessage} [$detail]") {
     public constructor(message: String) : this(
         LdapResult(ResultCode.OTHER, "", message),
         "transport",
