@@ -153,7 +153,7 @@ public class InMemoryDirectory : LdapDirectory {
         // naming attribute follows its DN).
         val updated = entry.attributes.toMutableList()
         if (deleteOldRdn) {
-            updated.removeIf { it.type.lowercase() == rdnType.lowercase() }
+            updated.removeAll { it.type.lowercase() == rdnType.lowercase() }
         }
         val rdnAttr = updated.firstOrNull { it.type.lowercase() == rdnType.lowercase() }
         if (rdnAttr == null) {

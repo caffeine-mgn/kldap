@@ -62,7 +62,7 @@ public class LdapServer private constructor(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val sessions = mutableSetOf<LdapSession>()
-    private val sessionsLock = Any()
+    private val sessionsLock = Mutex()
 
     /** The bound TCP port; meaningful when the config asked for an ephemeral one (0). */
     public val port: Int get() = (serverSocket.localAddress as InetSocketAddress).port
@@ -104,7 +104,7 @@ public class LdapServer private constructor(
                 break // listener closed → stop accepting
             }
             val session = LdapSession(socket)
-            val accepted = synchronized(sessionsLock) {
+            val accepted = sessionsLock.withLock {
                 if (sessions.size >= config.maxConnections) false else sessions.add(session)
             }
             if (!accepted) {
@@ -120,7 +120,7 @@ public class LdapServer private constructor(
                 } catch (t: Throwable) {
                     config.onError?.invoke(t)
                 } finally {
-                    synchronized(sessionsLock) { sessions.remove(session) }
+                    sessionsLock.withLock { sessions.remove(session) }
                     session.shutdown()
                 }
             }
@@ -130,9 +130,9 @@ public class LdapServer private constructor(
     /** Stops accepting, drops all sessions and releases the port. */
     override fun close() {
         runCatching { serverSocket.close() }
-        scope.cancel("LdapServer closed")
-        val snapshot = synchronized(sessionsLock) { sessions.toList().also { sessions.clear() } }
+        val snapshot = sessions.toList()
         snapshot.forEach { runCatching { it.shutdown() } }
+        scope.cancel("LdapServer closed")
         runCatching { selector.close() }
     }
 

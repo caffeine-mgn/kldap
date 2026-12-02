@@ -127,6 +127,7 @@ public class LdapTlsTunnel private constructor(
                                 throw LdapTlsException("TLS session closed during write")
                             SSLSession.State.ERROR ->
                                 throw LdapTlsException("TLS write failed")
+                            else -> Unit
                         }
                     }
                     net?.let { emit(rawOutput, it) }
