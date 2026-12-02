@@ -3,6 +3,8 @@ kotlin = "2.4.20"
 ktor = "3.6.0"
 kotlinx-io = "0.9.1"
 kotlinx-atomicfu = "0.33.0"
+kotlinx-coroutines = "1.11.0"
+tls = "0.1.0-SNAPSHOT"
 dokka = "2.2.0"
 detekt = "2.0.0-alpha.6"
 ktlint = "14.2.0"
@@ -14,7 +16,10 @@ junit = "5.11.4"
 kotlinx-io-core = { module = "org.jetbrains.kotlinx:kotlinx-io-core", version.ref = "kotlinx-io" }
 kotlinx-io-bytestring = { module = "org.jetbrains.kotlinx:kotlinx-io-bytestring", version.ref = "kotlinx-io" }
 kotlinx-atomicfu = { module = "org.jetbrains.kotlinx:atomicfu", version.ref = "kotlinx-atomicfu" }
+kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinx-coroutines" }
+ktor-io = { module = "io.ktor:ktor-io", version.ref = "ktor" }
 ktor-network = { module = "io.ktor:ktor-network", version.ref = "ktor" }
+binom-tls = { module = "pw.binom:tls", version.ref = "tls" }
 testcontainers-openldap = { module = "org.testcontainers:openldap", version.ref = "testcontainers" }
 testcontainers-junit = { module = "org.testcontainers:junit-jupiter", version.ref = "testcontainers" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
