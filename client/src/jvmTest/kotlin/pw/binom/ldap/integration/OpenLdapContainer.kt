@@ -1,5 +1,6 @@
 package pw.binom.ldap.integration
 
+import org.testcontainers.containers.Container
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.wait.strategy.Wait
 import org.testcontainers.junit.jupiter.Testcontainers
@@ -58,9 +59,84 @@ class OpenLdapContainer : GenericContainer<OpenLdapContainer>(
     /** DN of a user entry by uid, under the users OU. */
     fun userDnOf(uid: String): String = "uid=$uid,$usersBaseDn"
 
+    /**
+     * Turns this provider into an RFC 4533 source: loads `syncprov` and attaches it to the
+     * mdb backend through cn=config. Call after [start].
+     *
+     * Two quirks of this image, both established by running them rather than by reading docs:
+     *  - `olcModulePath` points at `libexec/openldap`, which holds no modules; the real ones
+     *    sit in `lib/openldap`. A bare name fails in `lt_dlopenext`, so [SYNC_PROV_MODULE] is
+     *    absolute.
+     *  - cn=config is writable over `ldapi:///` by the container's own uid (1001): the
+     *    peercred external bind is granted, so no privileged exec and no symlinks are needed.
+     */
+    fun enableSyncProv(): OpenLdapContainer = apply {
+        val backendDn = findBackendDn()
+        applyLdif(
+            """
+            dn: cn=module{0},cn=config
+            changetype: modify
+            add: olcModuleLoad
+            olcModuleLoad: $SYNC_PROV_MODULE
+
+            dn: olcOverlay=syncprov,$backendDn
+            changetype: add
+            objectClass: olcOverlayConfig
+            objectClass: olcSyncProvConfig
+            olcOverlay: syncprov
+            """.trimIndent(),
+            description = "enable syncprov on $backendDn",
+        )
+    }
+
+    /** The dn of the backend that holds the suffix — `{2}mdb` in this image, index not assumed. */
+    private fun findBackendDn(): String {
+        val result =
+            execLdap("ldapsearch -Y EXTERNAL -H ldapi:/// -b cn=config -s one '(olcSuffix=*)' dn")
+        check(result.exitCode == 0) { "cannot read the backend list: ${result.stderr}" }
+        return result.stdout
+            .lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("dn: olcDatabase=") }
+            ?.removePrefix("dn: ")
+            ?.also { check(it.isNotBlank()) { "empty backend dn" } }
+            ?: error("cn/config lists no backend with a suffix:\n${result.stdout}")
+    }
+
+    /** Runs [script] with the image's LDAP tools on PATH. */
+    private fun execLdap(
+        script: String,
+    ): Container.ExecResult = execInContainer("sh", "-c", "PATH=$LDAP_BIN:\$PATH; $script")
+
+    /** Feeds [ldif] to `ldapmodify` over ldapi, refusing to ignore a rejection. */
+    private fun applyLdif(
+        ldif: String,
+        description: String,
+    ) {
+        // /tmp is world-writable in this image (drwxrwxrwt) and the exec runs as uid 1001,
+        // so the LDIF can be staged there instead of being quoted onto a command line.
+        val result =
+            execLdap(
+                "cat > $LDIF_FILE <<'TC_LDIF'\n$ldif\nTC_LDIF\n" +
+                    "ldapmodify -Y EXTERNAL -H ldapi:/// -f $LDIF_FILE",
+            )
+        check(result.exitCode == 0) {
+            "$description failed (exit ${result.exitCode}):\n${result.stdout}\n${result.stderr}"
+        }
+    }
+
     companion object {
         /** Pinned on purpose — see class KDoc. */
         const val IMAGE = "bitnamilegacy/openldap:2.6.10-debian-12-r4"
+
+        /** The CLI tools are not on the default PATH in this image. */
+        private const val LDAP_BIN = "/opt/bitnami/openldap/bin"
+
+        /** Absolute because the image's olcModulePath is empty — see [enableSyncProv]. */
+        private const val SYNC_PROV_MODULE = "/opt/bitnami/openldap/lib/openldap/syncprov.so"
+
+        /** Staging path for LDIF pushed into the container; see [applyLdif]. */
+        private const val LDIF_FILE = "/tmp/tc-overlay.ldif"
 
         /**
          * Starts a container and returns it ready for use (mapped ports available).
