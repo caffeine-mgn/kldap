@@ -49,6 +49,13 @@ public enum class ResultCode(
     OBJECT_CLASS_MODS_PROHIBITED(69),
     AFFECTS_MULTIPLE_DSAS(71),
     OTHER(80),
+
+    /**
+     * RFC 4533 §2.6 — eSyncRefreshRequired. The server cannot produce a delta
+     * for the cookie the client offered; the client must restart the
+     * synchronization with no cookie (a full refresh).
+     */
+    ESYNC_REFRESH_REQUIRED(4096),
     ;
 
     public companion object {
