@@ -111,9 +111,11 @@ public class LdapConnection internal constructor(
      * Sends [op] (with [controls]) and returns a [Flow] that emits every
      * response message sharing the request's messageID. The flow closes
      * when the server sends a "terminal" response for that messageID —
-     * in practice, anything other than [LdapProtocolOp.SearchResultEntry]
-     * or [LdapProtocolOp.SearchResultReference] (i.e. a `*Response` or
-     * `SearchResultDone`).
+     * in practice, anything other than [LdapProtocolOp.SearchResultEntry],
+     * [LdapProtocolOp.SearchResultReference] or
+     * [LdapProtocolOp.IntermediateResponse]. Intermediates are not terminal:
+     * RFC 4533 streams `syncInfoValue` in the middle of a synchronized search,
+     * and unsolicited notifications (messageID 0) are routed elsewhere.
      */
     public fun sendAndStream(
         op: LdapProtocolOp,
@@ -136,6 +138,11 @@ public class LdapConnection internal constructor(
                 val isTerminal = when (val o = msg.op) {
                     is LdapProtocolOp.SearchResultEntry -> false
                     is LdapProtocolOp.SearchResultReference -> false
+                    // RFC 4533 interleaves syncInfoValue intermediates into a
+                    // synchronized search; they are progress, not the end of it.
+                    // Unsolicited notifications share this op but carry messageID
+                    // 0 and are never routed into this stream.
+                    is LdapProtocolOp.IntermediateResponse -> false
                     else -> true
                 }
                 if (isTerminal) break

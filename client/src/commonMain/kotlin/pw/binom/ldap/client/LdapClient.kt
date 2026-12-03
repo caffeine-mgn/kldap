@@ -6,6 +6,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import pw.binom.ldap.connection.LdapConnection
+import pw.binom.ldap.domain.control.SyncRequest
+import pw.binom.ldap.domain.control.SyncRequestMode
 import pw.binom.ldap.protocol.Authentication
 import pw.binom.ldap.protocol.Control
 import pw.binom.ldap.protocol.DerefAliases
@@ -153,6 +155,59 @@ public class LdapClient internal constructor(
     }
 
     /** Suspend-collecting variant of [search]: returns the full list of events. */
+    /**
+     * One round of RFC 4533 content synchronization: searches [baseDn] with the Sync
+     * Request Control and decodes every reply into a [SyncEvent].
+     *
+     * A synchronized search must not be sized or paged (RFC 4533 §3.5) — a truncated
+     * delta would be indistinguishable from a truthful one — so [sizeLimit] is fixed at
+     * 0. [cookie] continues a previous round; pass null for a fresh synchronization,
+     * which returns the whole content as a refresh.
+     *
+     * The Sync Request Control is sent **critical**: a server that cannot synchronize
+     * must then refuse rather than hand back an ordinary search result that would be
+     * mistaken for a complete change set.
+     *
+     * Persist [SyncEvent.End.cookie] (or the newest cookie seen) and feed it back as
+     * [cookie] to get only subsequent changes. A [SyncEvent.End] carrying
+     * [ResultCode.ESYNC_REFRESH_REQUIRED] means the cookie was rejected: synchronize
+     * again with [cookie] set to null.
+     */
+    public fun syncSearch(
+        baseDn: String,
+        cookie: ByteArray? = null,
+        mode: SyncRequestMode = SyncRequestMode.REFRESH_ONLY,
+        reloadHint: Boolean = false,
+        filter: LdapFilter = LdapFilter.Present("objectClass"),
+        attributes: List<String> = listOf("*", "+"),
+    ): Flow<SyncEvent> = flow {
+        val request = LdapProtocolOp.SearchRequest(
+            baseDn = baseDn,
+            scope = SearchScope.WHOLE_SUBTREE,
+            derefAliases = DerefAliases.NEVER_DEREF_ALIASES,
+            sizeLimit = 0,
+            timeLimit = 0,
+            typesOnly = false,
+            filter = filter,
+            attributes = attributes,
+        )
+        val controls = listOf(SyncRequest(mode, cookie, reloadHint).toControl(critical = true))
+        connection.sendAndStream(request, controls).collect { msg ->
+            SyncEvents.decode(msg)?.let { emit(it) }
+        }
+    }
+
+    /** Collects one synchronization round into a list; see [syncSearch]. */
+    public suspend fun syncSearchAll(
+        baseDn: String,
+        cookie: ByteArray? = null,
+        mode: SyncRequestMode = SyncRequestMode.REFRESH_ONLY,
+        reloadHint: Boolean = false,
+        filter: LdapFilter = LdapFilter.Present("objectClass"),
+        attributes: List<String> = listOf("*", "+"),
+    ): List<SyncEvent> =
+        syncSearch(baseDn, cookie, mode, reloadHint, filter, attributes).toList()
+
     public suspend fun searchAll(
         baseDn: String,
         scope: SearchScope,

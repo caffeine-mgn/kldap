@@ -379,7 +379,7 @@ public sealed class SyncInfo {
             if (!refreshDone) writeBoolean(false)
         }
 
-        override fun toString(): String = "SyncInfo.RefreshDelete(done=$refreshDone$cookieSuffix"
+        override fun toString(): String = "SyncInfo.RefreshDelete(done=$refreshDone$cookieSuffix)"
     }
 
     /** RFC 4533 §2.5 — `refreshPresent [2]`: the present phase marker. */
@@ -396,7 +396,7 @@ public sealed class SyncInfo {
             if (!refreshDone) writeBoolean(false)
         }
 
-        override fun toString(): String = "SyncInfo.RefreshPresent(done=$refreshDone$cookieSuffix"
+        override fun toString(): String = "SyncInfo.RefreshPresent(done=$refreshDone$cookieSuffix)"
     }
 
     /**
