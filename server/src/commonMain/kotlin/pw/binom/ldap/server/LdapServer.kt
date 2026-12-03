@@ -16,17 +16,31 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import pw.binom.ldap.LIBRARY_VERSION
 import pw.binom.ldap.asn1.BerReader
+import pw.binom.ldap.domain.LdapUuid
+import pw.binom.ldap.domain.control.ContentSync
+import pw.binom.ldap.domain.control.ManageDSAIT
 import pw.binom.ldap.domain.control.PagedResults
+import pw.binom.ldap.domain.control.ServerSideSort
+import pw.binom.ldap.domain.control.SyncDone
+import pw.binom.ldap.domain.control.SyncInfo
+import pw.binom.ldap.domain.control.SyncRequest
+import pw.binom.ldap.domain.control.SyncRequestMode
+import pw.binom.ldap.domain.control.SyncState
+import pw.binom.ldap.domain.control.SyncStateType
 import pw.binom.ldap.io.LdapEndOfStreamException
 import pw.binom.ldap.io.LdapFraming
+import pw.binom.ldap.protocol.AttributeSelection
 import pw.binom.ldap.protocol.Authentication
 import pw.binom.ldap.protocol.Control
+import pw.binom.ldap.protocol.LdapFilter
 import pw.binom.ldap.protocol.LdapMessage
 import pw.binom.ldap.protocol.LdapProtocolOp
 import pw.binom.ldap.protocol.LdapResult
 import pw.binom.ldap.protocol.PartialAttribute
 import pw.binom.ldap.protocol.ResultCode
+import pw.binom.ldap.protocol.SearchScope
 import pw.binom.ldap.tls.LdapTlsTunnel
 import pw.binom.tls.socket.SSLContext
 
@@ -85,7 +99,7 @@ public class LdapServer private constructor(
                 val socket = aSocket(selector)
                     .tcp()
                     .bind(InetSocketAddress(config.host, config.port))
-                val ssl = config.tls?.let { SSLContext.server(it.certificateChainDer, it.privateKeyDer) }
+                val ssl = config.tls?.context
                 return LdapServer(directory, config, socket, selector, ssl)
             } catch (t: Throwable) {
                 selector.close()
@@ -150,6 +164,9 @@ public class LdapServer private constructor(
         private val pages = mutableMapOf<Int, ArrayDeque<LdapEntry>>()
         private var cookieCounter = 0
 
+        /** DN of the last successful bind on this connection (RFC 4513 §5.1 identity). */
+        private var boundDn: String? = null
+
         suspend fun run() {
             val ssl = sslContext
             if (ssl != null && config.ldaps) {
@@ -177,7 +194,11 @@ public class LdapServer private constructor(
         /** Handles one message; returns false when the connection should close. */
         private suspend fun dispatch(message: LdapMessage): Boolean {
             val rejected = message.controls.firstOrNull {
-                it.critical && it.type != PagedResults.OID
+                it.critical &&
+                    it.type != PagedResults.OID &&
+                    it.type != ServerSideSort.OID &&
+                    it.type != ManageDSAIT.OID &&
+                    it.type != ContentSync.SYNC_REQUEST_OID
             }
             if (rejected != null) {
                 respond(
@@ -248,11 +269,38 @@ public class LdapServer private constructor(
                     operationsError("bind", t)
                 }
             }
+            // RFC 4513 §5.1: a successful bind replaces the connection identity; a failed one
+            // leaves the previous identity in force, so only overwrite on success.
+            if (outcome.code == ResultCode.SUCCESS) {
+                boundDn = op.name.trim().takeIf { it.isNotEmpty() }
+            }
             reply(message, LdapProtocolOp.BindResponse(outcome.wire()))
         }
 
         private suspend fun handleSearch(message: LdapMessage, op: LdapProtocolOp.SearchRequest) {
+            // RFC 4511 §5.1: the Root DSE is a base-object search on an empty base DN.
+            if (op.baseDn.isBlank() && op.scope == SearchScope.BASE_OBJECT) {
+                streamEntries(
+                    message,
+                    op,
+                    listOf(ExtendedOperations.rootDse(directory, secured, LIBRARY_VERSION)),
+                )
+                reply(message, LdapProtocolOp.SearchResultDone(LdapResult(ResultCode.SUCCESS)))
+                return
+            }
+
+            val sync = SyncRequest.fromControls(message.controls)
+            if (sync != null) {
+                handleSync(message, op, sync)
+                return
+            }
+
             val paging = parsePaging(message)
+            val sort = resolveSort(message)
+            if (sort.rejection != null) {
+                reply(message, LdapProtocolOp.SearchResultDone(sort.rejection.wire()))
+                return
+            }
 
             if (paging?.cookie != null) {
                 val queue = pages[paging.cookie]
@@ -295,12 +343,13 @@ public class LdapServer private constructor(
                 return
             }
 
-            var entries = outcome.entries
+            val sorted = sortEntries(outcome.entries, sort.keys)
+            var entries = sorted
             var pagingControl: Control? = null
             if (paging != null) {
                 val size = if (paging.size > 0) paging.size else entries.size
                 entries = entries.take(size)
-                val rest = outcome.entries.drop(size)
+                val rest = sorted.drop(size)
                 val cookie = if (rest.isEmpty()) {
                     ByteArray(0)
                 } else {
@@ -323,6 +372,169 @@ public class LdapServer private constructor(
             )
         }
 
+        /**
+         * RFC 4533 content synchronization.
+         *
+         * The answer is a `refreshOnly` phase: the delta or the initial content, then the
+         * phases, then a SearchResultDone carrying the Sync Done Control. Persist mode is
+         * refused rather than faked — a client told "refreshAndPersist" would sit waiting
+         * for updates that never come, which is worse than an honest refusal.
+         */
+        private suspend fun handleSync(
+            message: LdapMessage,
+            op: LdapProtocolOp.SearchRequest,
+            request: SyncRequest,
+        ) {
+            val engine = directory.syncEngine()
+                ?: return respond(
+                    message,
+                    ResultCode.UNAVAILABLE_CRITICAL_EXTENSION,
+                    "content synchronization is not supported by this directory",
+                )
+
+            if (request.mode == SyncRequestMode.REFRESH_AND_PERSIST) {
+                return respond(
+                    message,
+                    ResultCode.UNWILLING_TO_PERFORM,
+                    "refreshAndPersist is not supported; use refreshOnly",
+                )
+            }
+
+            // RFC 4533 §3.5: sizing a synchronized search is refused outright, because a
+            // truncated delta is indistinguishable from a truthful one.
+            if (op.sizeLimit > 0) {
+                return respond(
+                    message,
+                    ResultCode.UNWILLING_TO_PERFORM,
+                    "sizeLimit is not allowed on a synchronized search (RFC 4533 §3.5)",
+                )
+            }
+
+            val content = try {
+                collectSyncContent(op)
+            } catch (t: Throwable) {
+                operationsError("sync", t)
+                return respond(message, ResultCode.OPERATIONS_ERROR, "directory failure during sync")
+            }
+            content.failure?.let { return respond(message, it.code, it.diagnostic) }
+
+            val plan = engine.plan(request, content.entries.map { (uuid, e) -> uuid to e.dn }, content.inScope)
+            val doneCookie = plan.cookie ?: engine.currentCookie()
+
+            if (plan.refreshRequired) {
+                // §3.1/§3.2: an empty content plus e-syncRefreshRequired is the honest
+                // answer when the cookie is not honored and the client did not ask to reload.
+                reply(
+                    message,
+                    LdapProtocolOp.SearchResultDone(
+                        LdapResult(
+                            ResultCode.ESYNC_REFRESH_REQUIRED,
+                            "",
+                            "synchronization cookie is not recognized; retry without a cookie",
+                        ),
+                    ),
+                )
+                return
+            }
+
+            val requestedCookie = request.cookie
+            val isDelta = requestedCookie != null && requestedCookie.isNotEmpty()
+
+            // A refresh opens with the present-phase marker (RFC 4533 §3.4); a delta has
+            // no present phase, and its unchanged entries are simply absent.
+            if (!isDelta) {
+                // refreshDone=false says "a delete phase follows" (§3.4).
+                intermediate(message, SyncInfo.RefreshPresent(refreshDone = plan.deletedUuids.isEmpty()))
+            }
+
+            // Entries, each marked with the state the consumer must apply.
+            for (planned in plan.entries) {
+                val entry = content.entries[planned.uuid] ?: continue
+                send(
+                    LdapMessage(
+                        message.messageId,
+                        LdapProtocolOp.SearchResultEntry(
+                            planned.dn,
+                            selectAttributes(entry, op.attributes, op.typesOnly),
+                        ),
+                        listOf(SyncState(planned.state, planned.uuid).toControl()),
+                    ),
+                )
+            }
+
+            // Removals: coalesced into a syncIdSet or spelled out as empty delete entries.
+            if (plan.deletedUuids.isNotEmpty()) {
+                if (plan.coalesceDeletions) {
+                    intermediate(message, SyncInfo.SyncIdSet(refreshDeletes = true, uuids = plan.deletedUuids))
+                } else {
+                    for (uuid in plan.deletedUuids) {
+                        send(
+                            LdapMessage(
+                                message.messageId,
+                                LdapProtocolOp.SearchResultEntry("", emptyList()),
+                                listOf(SyncState(SyncStateType.DELETE, uuid).toControl()),
+                            ),
+                        )
+                    }
+                }
+            }
+
+            // The new cookie also travels as a syncInfoValue, so a consumer that reads
+            // intermediate messages but not response controls still advances.
+            intermediate(message, SyncInfo.NewCookie(doneCookie))
+
+            reply(
+                message,
+                LdapProtocolOp.SearchResultDone(LdapResult(ResultCode.SUCCESS)),
+                controls =
+                    listOf(
+                        SyncDone(doneCookie, refreshDeletes = plan.deletedUuids.isNotEmpty()).toControl(),
+                    ),
+            )
+        }
+
+        /**
+         * The content a synchronized search covers: `(matched, inScope)`, where `matched`
+         * maps the identity of every entry passing base+scope+filter to the entry itself,
+         * and `inScope` holds the identities inside base+scope that fail the filter.
+         */
+        private suspend fun collectSyncContent(
+            op: LdapProtocolOp.SearchRequest,
+        ): SyncContent {
+            val matched = directory.search(op.baseDn, op.scope, op.filter, op.attributes, 0)
+            if (matched.code != ResultCode.SUCCESS) {
+                return SyncContent.failure(matched)
+            }
+            val byUuid = LinkedHashMap<LdapUuid, LdapEntry>()
+            for (e in matched.entries) e.uuid?.let { byUuid[it] = e }
+
+            val inScope = HashSet<LdapUuid>()
+            if (!matchesEverything(op.filter)) {
+                val wider = directory.search(op.baseDn, op.scope, LdapFilter.Present("objectClass"), emptyList(), 0)
+                if (wider.code == ResultCode.SUCCESS) {
+                    wider.entries.forEach { e -> e.uuid?.let { inScope += it } }
+                }
+            }
+            return SyncContent(byUuid, inScope, null)
+        }
+
+        /** True when the filter admits every entry, so the "in scope" pass can be skipped. */
+        private fun matchesEverything(
+            filter: LdapFilter,
+        ): Boolean = filter is LdapFilter.Present && filter.attribute == "objectClass"
+
+        private suspend fun intermediate(message: LdapMessage, info: SyncInfo) {
+            send(
+                LdapMessage(
+                    message.messageId,
+                    LdapProtocolOp.IntermediateResponse(
+                        responseName = SyncInfo.OID,
+                        responseValue = info.encode(),
+                    ),
+                ),
+            )
+        }
+
         private suspend fun streamEntries(
             message: LdapMessage,
             op: LdapProtocolOp.SearchRequest,
@@ -342,12 +554,124 @@ public class LdapServer private constructor(
         }
 
         private suspend fun handleExtended(message: LdapMessage, op: LdapProtocolOp.ExtendedRequest) {
-            if (op.requestName == START_TLS_OID) {
-                handleStartTls(message)
+            when (op.requestName) {
+                ExtendedOperations.START_TLS_OID -> handleStartTls(message)
+                ExtendedOperations.WHO_AM_I_OID -> whoAmI(message)
+                ExtendedOperations.PASSWORD_MODIFY_OID -> passwordModify(message, op)
+                else -> respond(message, ResultCode.OTHER, "unsupported extended request '${op.requestName}'")
+            }
+        }
+
+        /** RFC 4532 — answer with the identity this connection is bound as. */
+        private suspend fun whoAmI(message: LdapMessage) {
+            reply(
+                message,
+                LdapProtocolOp.ExtendedResponse(
+                    LdapResult(ResultCode.SUCCESS),
+                    responseValue = ExtendedOperations.whoAmIValue(boundDn),
+                ),
+            )
+        }
+
+        /**
+         * RFC 3062 — Password Modify. A client may name another entry only over TLS
+         * (that is what makes it a password *reset* rather than a plain change); otherwise
+         * the request applies to the identity it is bound as.
+         */
+        private suspend fun passwordModify(
+            message: LdapMessage,
+            op: LdapProtocolOp.ExtendedRequest,
+        ) {
+            val request = try {
+                ExtendedOperations.parsePasswordModify(op.requestValue)
+            } catch (t: Throwable) {
+                respond(message, ResultCode.PROTOCOL_ERROR, "malformed passwdModifyExtendedRequest")
                 return
             }
-            respond(message, ResultCode.OTHER, "unsupported extended request '${op.requestName}'")
+            val target = request.userIdentity?.let { ExtendedOperations.authzIdToDn(it) }
+            val effective = when {
+                target == null -> boundDn
+                target == boundDn -> target
+                !secured -> null // proxying a password change must not travel over plaintext
+                else -> target
+            }
+            if (effective.isNullOrEmpty()) {
+                respond(
+                    message,
+                    ResultCode.UNWILLING_TO_PERFORM,
+                    "cannot change the password of an anonymous connection",
+                )
+                return
+            }
+            val outcome = try {
+                directory.changePassword(effective, request.oldPassword, request.newPassword)
+            } catch (t: Throwable) {
+                operationsError("changePassword", t)
+                PasswordChange(DirectoryResult.error(ResultCode.OPERATIONS_ERROR))
+            }
+            if (outcome.result.code != ResultCode.SUCCESS) {
+                reply(message, LdapProtocolOp.ExtendedResponse(outcome.result.wire()))
+                return
+            }
+            reply(
+                message,
+                LdapProtocolOp.ExtendedResponse(
+                    LdapResult(ResultCode.SUCCESS),
+                    responseValue = ExtendedOperations.passwordModifyResponseValue(outcome.generatedPassword),
+                ),
+            )
         }
+
+        /**
+         * RFC 2891 sort plan for this search: usable keys, or a rejection to answer with.
+         * An unusable control that is *not* critical is ignored (RFC 4511 §4.1.11).
+         */
+        private fun resolveSort(message: LdapMessage): SortPlan {
+            val control = message.controls.firstOrNull { it.type == ServerSideSort.OID }
+                ?: return SortPlan(emptyList(), null)
+            val keys = ExtendedOperations.sortKeys(control)
+            val rejection = when {
+                keys.isEmpty() ->
+                    DirectoryResult.error(
+                        ResultCode.UNWILLING_TO_PERFORM,
+                        "unsupported server-side sort control value",
+                    )
+                keys.any { it.orderingRule != null } ->
+                    DirectoryResult.error(ResultCode.UNWILLING_TO_PERFORM, "ordering rules are not supported")
+                else -> null
+            }
+            return when {
+                rejection == null -> SortPlan(keys, null)
+                control.critical -> SortPlan(emptyList(), rejection)
+                else -> SortPlan(emptyList(), null)
+            }
+        }
+
+        /** Multi-key sort: least significant key first, so the stable `sortedBy` keeps it. */
+        private fun sortEntries(
+            entries: List<LdapEntry>,
+            keys: List<ServerSideSort.Key>,
+        ): List<LdapEntry> {
+            if (keys.isEmpty()) return entries
+            var sorted = entries
+            for (key in keys.asReversed()) {
+                val selector: (LdapEntry) -> String = { e -> sortKeyOf(e, key.attributeType) }
+                sorted = if (key.reverse) sorted.sortedByDescending(selector) else sorted.sortedBy(selector)
+            }
+            return sorted
+        }
+
+        /** Comparison key for server-side sorting: first value of the attribute, lowercased. */
+        private fun sortKeyOf(
+            entry: LdapEntry,
+            attribute: String,
+        ): String =
+            entry
+                .values(attribute)
+                .firstOrNull()
+                ?.decodeToString()
+                ?.lowercase()
+                .orEmpty()
 
         private suspend fun handleStartTls(message: LdapMessage) {
             val ssl = sslContext
@@ -433,6 +757,12 @@ public class LdapServer private constructor(
         else -> LdapProtocolOp.ExtendedResponse(result)
     }
 
+    /** RFC 2891 sort state for one search: keys to sort by, or a rejection to answer with. */
+    private class SortPlan(
+        val keys: List<ServerSideSort.Key>,
+        val rejection: DirectoryResult?,
+    )
+
     private class ParsedPaging(val size: Int, val cookie: Int?)
 
     private fun parsePaging(message: LdapMessage): ParsedPaging? {
@@ -468,25 +798,47 @@ public class LdapServer private constructor(
      * `1.1` → nothing; `@objectclass` excludes objectClass; types match ignoring case and
      * `;option` suffixes.
      */
+    /**
+     * Applies the client's attribute selection. Directories usually honor the request
+     * list themselves; re-applying the shared [AttributeSelection] rule here keeps the
+     * answer correct for directories that return everything.
+     */
     private fun selectAttributes(
         entry: LdapEntry,
         requested: List<String>,
         typesOnly: Boolean,
-    ): List<PartialAttribute> {
-        val wanted = requested.map { it.lowercase() }
-        if (wanted.contains("1.1")) return emptyList()
-        val types = wanted.filter { it != "@objectclass" }
-        val all = types.isEmpty() || types.any { it == "*" || it == "all" }
-        val excludeObjectClass = wanted.contains("@objectclass")
+    ): List<PartialAttribute> = AttributeSelection.select(withOperational(entry), requested, typesOnly)
 
-        val selected = entry.attributes.filter { attr ->
-            val t = attr.type.lowercase()
-            when {
-                t == "objectclass" && excludeObjectClass -> false
-                all -> true
-                else -> types.any { w -> w == t || w == t.substringBefore(';') }
-            }
+    /** The entry's own attributes plus the operational ones RFC 4533/4512 define for it. */
+    private fun withOperational(entry: LdapEntry): List<PartialAttribute> {
+        val ids = entry.uuid ?: return entry.attributes
+        val names = entry.attributes.map { it.type.lowercase() }
+        val extra = mutableListOf<PartialAttribute>()
+        if (!names.contains("entryuuid")) {
+            extra += PartialAttribute(ENTRY_UUID_ATTRIBUTE, listOf(ids.toString().encodeToByteArray()))
         }
-        return if (typesOnly) selected.map { PartialAttribute(it.type, emptyList()) } else selected
+        if (!names.contains("entrydn")) {
+            extra += PartialAttribute(ENTRY_DN_ATTRIBUTE, listOf(entry.dn.encodeToByteArray()))
+        }
+        return entry.attributes + extra
+    }
+}
+
+internal const val ENTRY_UUID_ATTRIBUTE: String = "entryUUID"
+
+internal const val ENTRY_DN_ATTRIBUTE: String = "entryDN"
+
+/**
+ * What a synchronized search found: matched entries by identity, the identities that are
+ * in scope but filtered out, and - when the directory refused the search - the protocol
+ * result to answer with instead of any sync payload.
+ */
+private class SyncContent(
+    val entries: Map<LdapUuid, LdapEntry>,
+    val inScope: Set<LdapUuid>,
+    val failure: DirectoryResult?,
+) {
+    companion object {
+        fun failure(result: DirectoryResult): SyncContent = SyncContent(emptyMap(), emptySet(), result)
     }
 }

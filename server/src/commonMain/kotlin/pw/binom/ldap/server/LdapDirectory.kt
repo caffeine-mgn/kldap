@@ -1,5 +1,6 @@
 package pw.binom.ldap.server
 
+import pw.binom.ldap.domain.LdapUuid
 import pw.binom.ldap.protocol.ChangeOperation
 import pw.binom.ldap.protocol.LdapFilter
 import pw.binom.ldap.protocol.Modification
@@ -12,10 +13,15 @@ import pw.binom.ldap.protocol.SearchScope
  *
  * Attribute types are compared case-insensitively (RFC 4511 §4.1.5); values are opaque
  * byte strings — text attributes are conventionally UTF-8.
+ *
+ * [uuid] is the entry's stable identity for RFC 4533 content synchronization: it must
+ * survive renames and never be reused. Directories that cannot provide one leave it
+ * null, and the server then declines to offer sync rather than invent identities.
  */
-public class LdapEntry(
+public data class LdapEntry(
     public val dn: String,
     public val attributes: List<PartialAttribute>,
+    public val uuid: LdapUuid? = null,
 ) {
     /** Values of [name], case-insensitive on the type; empty when absent. */
     public fun values(name: String): List<ByteArray> {
@@ -32,8 +38,8 @@ public class LdapEntry(
         return attributes.firstOrNull { it.type.lowercase() == n }
     }
 
-    /** Copy with [attributes] replaced wholesale. */
-    public fun withAttributes(attributes: List<PartialAttribute>): LdapEntry = LdapEntry(dn, attributes)
+    /** Copy with [attributes] replaced wholesale; identity and DN are preserved. */
+    public fun withAttributes(attributes: List<PartialAttribute>): LdapEntry = copy(attributes = attributes)
 
     override fun toString(): String = "LdapEntry($dn, ${attributes.size} attrs)"
 }
@@ -56,6 +62,28 @@ public class DirectoryResult(
     }
 
     override fun toString(): String = "DirectoryResult($code${if (diagnostic.isEmpty()) "" else ", $diagnostic"})"
+}
+
+/**
+ * Outcome of [LdapDirectory.changePassword]: a protocol [result] plus, when the directory
+ * generated the secret itself, the [generatedPassword] to hand back to the client (RFC 3062).
+ */
+public class PasswordChange(
+    public val result: DirectoryResult,
+    public val generatedPassword: String? = null,
+) {
+    public companion object {
+        /** Success, password taken verbatim from the request. */
+        public fun applied(): PasswordChange = PasswordChange(DirectoryResult.ok())
+
+        /** Success with a directory-generated secret. */
+        public fun generated(password: String): PasswordChange =
+            PasswordChange(DirectoryResult.ok(), password)
+
+        /** The directory does not support password change. */
+        public fun refused(diagnostic: String = "password modify is not supported"): PasswordChange =
+            PasswordChange(DirectoryResult.error(ResultCode.UNWILLING_TO_PERFORM, diagnostic))
+    }
 }
 
 /**
@@ -134,6 +162,40 @@ public interface LdapDirectory {
      * [ResultCode.COMPARE_FALSE]; unknown entry → [ResultCode.NO_SUCH_OBJECT].
      */
     public suspend fun compare(dn: String, attribute: String, value: ByteArray): DirectoryResult
+
+    /**
+     * Base DNs this directory serves, reported in the Root DSE (RFC 4511 §5.1).
+     * An empty list makes the Root DSE omit `namingContexts`.
+     */
+    public fun namingContexts(): List<String> = emptyList()
+
+    /**
+     * The RFC 4533 synchronization journal of this directory, or null to decline sync.
+     *
+     * Only the directory knows when its entries actually change, so the journal belongs
+     * to it: it records mutations and hands out cookies. [LdapEntry.uuid] is the identity
+     * the journal speaks of - it must survive renames and never be reused, because a
+     * consumer that sees a new UUID for a known entry deletes and recreates it.
+     *
+     * While this returns null the server refuses the Sync Request Control.
+     */
+    public fun syncEngine(): SyncEngine? = null
+
+    /**
+     * RFC 3062 — Password Modify. Changes the password of [dn] (the target, already resolved
+     * by the server from the request and the bind identity).
+     *
+     * When [oldPassword] is non-null the directory must verify it; when [newPassword] is null
+     * the directory generates one and returns it in [PasswordChange.generatedPassword].
+     *
+     * The default declines with [ResultCode.UNWILLING_TO_PERFORM]; a directory that stores
+     * passwords its own way overrides this.
+     */
+    public suspend fun changePassword(
+        dn: String,
+        oldPassword: String?,
+        newPassword: String?,
+    ): PasswordChange = PasswordChange.refused()
 
     public companion object {
         /**

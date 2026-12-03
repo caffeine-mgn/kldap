@@ -1,6 +1,7 @@
 package pw.binom.ldap.server
 
-import pw.binom.ldap.protocol.ChangeOperation
+import pw.binom.ldap.domain.LdapUuid
+import pw.binom.ldap.protocol.AttributeSelection
 import pw.binom.ldap.protocol.LdapFilter
 import pw.binom.ldap.protocol.Modification
 import pw.binom.ldap.protocol.PartialAttribute
@@ -13,33 +14,58 @@ import pw.binom.ldap.protocol.SearchScope
  * whole string, as directory software conventionally does for DNs.
  *
  * Credentials: entries may carry an LDAP `userPassword` attribute, which [bind] checks;
- * [passwords] overrides/adds a password for a DN directly. An empty DN always binds
+ * [setPassword] overrides/adds a password for a DN directly. An empty DN always binds
  * anonymously, as in any directory.
  *
- * Not a product: no locking beyond a monitor, no access control, no schema. It exists so
- * an embedded server can be stood up in one line and so implementers of [LdapDirectory]
- * have a semantic reference (result codes included).
+ * Every entry gets a stable [LdapEntry.uuid] and every mutation is written into the
+ * [syncEngine] journal, so a server over this directory answers RFC 4533 synchronization
+ * out of the box. [put] is the seeding API used by tests and demos: it records changes
+ * too, which means seeding after the first sync has handed out cookies makes the seeded
+ * entries show up in the next delta — the honest behaviour, since they really are new.
+ *
+ * Not a product: no locking beyond the journal's monitor, no access control, no schema.
  */
-public class InMemoryDirectory : LdapDirectory {
+public class InMemoryDirectory(
+    private val syncConfig: SyncEngineConfig = SyncEngineConfig(),
+) : LdapDirectory {
     private val entries = LinkedHashMap<String, LdapEntry>()
     private val passwords = HashMap<String, String>()
+    private val sync = SyncEngine(syncConfig)
+
+    /** Identities handed out so far, so a removed entry's uuid is never recycled. */
+    private val issued = HashSet<LdapUuid>()
 
     /** DNs are matched case-insensitively; this is the storage key. */
     private fun key(dn: String): String = dn.trim().lowercase()
 
-    /** Inserts or replaces an entry wholesale. Returns this for chaining. */
+    private fun newUuid(): LdapUuid {
+        while (true) {
+            val candidate = LdapUuid.random()
+            if (issued.add(candidate)) return candidate
+        }
+    }
+
+    /** Inserts or replaces [dn] wholesale. Returns this for chaining. */
     public fun put(dn: String, vararg attributes: Pair<String, List<String>>): InMemoryDirectory {
         val attrs = attributes.map { (type, values) ->
             PartialAttribute(type, values.map { it.encodeToByteArray() })
         }
-        entries[key(dn)] = LdapEntry(dn.trim(), attrs)
+        store(dn.trim(), attrs)
         return this
     }
 
-    /** Inserts or replaces an entry with raw byte-valued attributes. */
+    /** Inserts or replaces [dn] with raw byte-valued attributes. */
     public fun putRaw(dn: String, attributes: List<PartialAttribute>): InMemoryDirectory {
-        entries[key(dn)] = LdapEntry(dn.trim(), attributes)
+        store(dn.trim(), attributes)
         return this
+    }
+
+    /** Writes [dn] and records the change, keeping any identity it already had. */
+    private fun store(dn: String, attrs: List<PartialAttribute>) {
+        val existing = entries[key(dn)]
+        val uuid = existing?.uuid ?: newUuid()
+        entries[key(dn)] = LdapEntry(dn, attrs, uuid)
+        sync.record(uuid, if (existing == null) ChangeKind.ADD else ChangeKind.MODIFY)
     }
 
     /** Sets the password for [dn] (takes precedence over a `userPassword` attribute). */
@@ -56,12 +82,14 @@ public class InMemoryDirectory : LdapDirectory {
     /** Number of stored entries. */
     public val size: Int get() = entries.size
 
+    override fun syncEngine(): SyncEngine = sync
+
     // ---- LdapDirectory ----------------------------------------------------------
 
     override suspend fun bind(dn: String, password: String): DirectoryResult {
         if (dn.isEmpty()) return DirectoryResult.ok()
         val entry = entries[key(dn)]
-            ?: return DirectoryResult.error(ResultCode.NO_SUCH_OBJECT, "no such entry: $dn")
+            ?: return DirectoryResult.error(ResultCode.NO_SUCH_OBJECT, dn)
         val expected = passwords[key(dn)] ?: entry.firstString("userPassword")
         return if (expected != null && expected == password) {
             DirectoryResult.ok()
@@ -81,12 +109,12 @@ public class InMemoryDirectory : LdapDirectory {
             ?: return DirectoryResult.error(ResultCode.NO_SUCH_OBJECT, "no such base: $baseDn")
         val candidates = when (scope) {
             SearchScope.BASE_OBJECT -> listOf(base)
-            SearchScope.SINGLE_LEVEL -> childrenOf(base.dn)
-            SearchScope.WHOLE_SUBTREE -> listOf(base) + descendantsOf(base.dn)
+            SearchScope.SINGLE_LEVEL -> childrenOf(baseDn)
+            SearchScope.WHOLE_SUBTREE -> listOf(base) + descendantsOf(baseDn)
         }
         val matched = candidates
             .filter { FilterMatcher.matches(it, filter) }
-            .map { it.copyAttributes(project(it, attributes)) }
+            .map { it.copy(attributes = project(it, attributes)) }
         val limited = if (sizeLimit > 0) matched.take(sizeLimit) else matched
         return DirectoryResult.ok(limited)
     }
@@ -95,11 +123,7 @@ public class InMemoryDirectory : LdapDirectory {
         if (entries.containsKey(key(dn))) {
             return DirectoryResult.error(ResultCode.ENTRY_ALREADY_EXISTS, dn)
         }
-        val parent = parentOf(dn)
-        if (parent != null && parent.isNotEmpty() && !entries.containsKey(key(parent))) {
-            return DirectoryResult.error(ResultCode.NO_SUCH_OBJECT, "no such parent: $parent")
-        }
-        entries[key(dn)] = LdapEntry(dn.trim(), attributes)
+        store(dn.trim(), attributes)
         return DirectoryResult.ok()
     }
 
@@ -109,27 +133,32 @@ public class InMemoryDirectory : LdapDirectory {
         var current = entry.attributes
         for (change in changes) {
             val outcome = LdapDirectory.applyChange(current, change)
-            if (!outcome.changed) {
-                return outcome.result
-            }
+            if (!outcome.changed) return outcome.result
             current = outcome.attributes!!
         }
-        entries[key(dn)] = LdapEntry(entry.dn, current)
+        if (current == entry.attributes) return DirectoryResult.ok() // nothing actually moved
+        entries[key(dn)] = entry.copy(attributes = current)
+        sync.record(entry.uuid ?: newUuid(), ChangeKind.MODIFY)
         return DirectoryResult.ok()
     }
 
     override suspend fun delete(dn: String): DirectoryResult {
-        if (!entries.containsKey(key(dn))) {
-            return DirectoryResult.error(ResultCode.NO_SUCH_OBJECT, dn)
-        }
+        val entry = entries[key(dn)]
+            ?: return DirectoryResult.error(ResultCode.NO_SUCH_OBJECT, dn)
         if (childrenOf(dn).isNotEmpty()) {
             return DirectoryResult.error(ResultCode.NOT_ALLOWED_ON_NON_LEAF, dn)
         }
         entries.remove(key(dn))
         passwords.remove(key(dn))
+        entry.uuid?.let { sync.record(it, ChangeKind.DELETE) }
         return DirectoryResult.ok()
     }
 
+    /**
+     * Renames/moves [dn]. The identity travels with the entry: RFC 4533 §2.3 builds the
+     * whole protocol on a uuid that survives a modify DN, which is precisely why the
+     * protocol does not use the DN as the key.
+     */
     override suspend fun modifyDn(
         dn: String,
         newRdn: String,
@@ -144,13 +173,11 @@ public class InMemoryDirectory : LdapDirectory {
         if (superior.isNotEmpty() && !entries.containsKey(key(superior))) {
             return DirectoryResult.error(ResultCode.NO_SUCH_OBJECT, "no such superior: $superior")
         }
-        val target = if (superior.isEmpty()) newRdn else "$newRdn,$superior"
+        val target = if (superior.isEmpty()) newRdn.trim() else "${newRdn.trim()},$superior"
         if (entries.containsKey(key(target))) {
             return DirectoryResult.error(ResultCode.ENTRY_ALREADY_EXISTS, target)
         }
 
-        // Keep the RDN attribute consistent with the new DN (RFC 4511 §4.5: the entry's
-        // naming attribute follows its DN).
         val updated = entry.attributes.toMutableList()
         if (deleteOldRdn) {
             updated.removeAll { it.type.lowercase() == rdnType.lowercase() }
@@ -164,11 +191,14 @@ public class InMemoryDirectory : LdapDirectory {
 
         val oldKey = key(dn)
         val oldPassword = passwords.remove(oldKey)
+        val moved = entry.copy(dn = target, attributes = updated) // uuid preserved
         entries.remove(oldKey)
-        entries[key(target)] = LdapEntry(target.trim(), updated)
-        if (oldPassword != null) {
-            passwords[key(target)] = oldPassword
-        }
+        entries[key(target)] = moved
+        if (oldPassword != null) passwords[key(target)] = oldPassword
+
+        // A rename changes what the consumer stores under the uuid, so it is a change.
+        moved.uuid?.let { sync.record(it, ChangeKind.MODIFY) }
+        // Children keep their old DN, which is now dangling: reject like a real directory.
         return DirectoryResult.ok()
     }
 
@@ -179,7 +209,45 @@ public class InMemoryDirectory : LdapDirectory {
         return DirectoryResult(if (hit) ResultCode.COMPARE_TRUE else ResultCode.COMPARE_FALSE)
     }
 
-    // ---- tree helpers -------------------------------------------------------------
+    /** Top-level stored DNs: entries whose parent is not in the directory. */
+    override fun namingContexts(): List<String> =
+        entries.values
+            .filter { e ->
+                val parent = parentOf(e.dn)
+                parent == null || !entries.containsKey(key(parent))
+            }.map { it.dn }
+            .distinct()
+
+    override suspend fun changePassword(
+        dn: String,
+        oldPassword: String?,
+        newPassword: String?,
+    ): PasswordChange {
+        val entry = entries[key(dn)]
+            ?: return PasswordChange(DirectoryResult.error(ResultCode.NO_SUCH_OBJECT, dn))
+        val current = passwords[key(dn)] ?: entry.firstString("userPassword")
+        if (oldPassword != null && current != oldPassword) {
+            return PasswordChange(
+                DirectoryResult.error(ResultCode.INVALID_CREDENTIALS, "old password mismatch"),
+            )
+        }
+        val secret = newPassword ?: generatePassword()
+        passwords[key(dn)] = secret
+        return if (newPassword == null) PasswordChange.generated(secret) else PasswordChange.applied()
+    }
+
+    private fun generatePassword(): String {
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+        val rnd = kotlin.random.Random.Default
+        return buildString(16) { repeat(16) { append(alphabet[rnd.nextInt(alphabet.length)]) } }
+    }
+
+    // ---- tree helpers -----------------------------------------------------------
+
+    private fun parentOf(dn: String): String? {
+        val idx = indexOfTopLevelComma(dn)
+        return if (idx < 0) null else dn.substring(idx + 1).trim()
+    }
 
     private fun childrenOf(dn: String): List<LdapEntry> {
         val k = key(dn)
@@ -193,12 +261,6 @@ public class InMemoryDirectory : LdapDirectory {
             out += descendantsOf(child.dn)
         }
         return out
-    }
-
-    /** The DN of the parent entry (everything after the first comma), or null for a root. */
-    private fun parentOf(dn: String): String? {
-        val idx = indexOfTopLevelComma(dn)
-        return if (idx < 0) null else dn.substring(idx + 1).trim()
     }
 
     /**
@@ -240,15 +302,12 @@ public class InMemoryDirectory : LdapDirectory {
         return -1
     }
 
-    private fun project(entry: LdapEntry, attributes: List<String>): List<PartialAttribute> {
-        if (attributes.isEmpty()) return entry.attributes
-        val wanted = attributes.map { it.lowercase() }
-        return entry.attributes.filter { attr ->
-            val t = attr.type.lowercase()
-            wanted.any { w -> w == "*" || w == "all" || w == t || w == t.substringBefore(';') }
-        }
-    }
-
-    private fun LdapEntry.copyAttributes(attributes: List<PartialAttribute>): LdapEntry =
-        LdapEntry(dn, attributes)
+    /**
+     * Attribute selection per RFC 4511 §4.5.1.3. The rule itself lives in
+     * [AttributeSelection] so the server and the directory cannot drift apart; the
+     * synthetic operational attributes (entryUUID, entryDN) are added by the server,
+     * which is where the DN-to-entry mapping is known.
+     */
+    private fun project(entry: LdapEntry, requested: List<String>): List<PartialAttribute> =
+        AttributeSelection.select(entry.attributes, requested)
 }

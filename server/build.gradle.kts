@@ -26,6 +26,7 @@ kotlin {
         commonMain.dependencies {
             api(project(":kldap-core"))
             api(libs.ktor.network)
+            implementation(libs.kotlinx.atomicfu)
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
