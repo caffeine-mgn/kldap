@@ -35,6 +35,8 @@ kotlin {
             implementation(kotlin("test"))
             implementation(libs.testcontainers.junit)
             implementation(libs.junit.jupiter)
+            // E2E TLS tests drive the embedded server as the peer.
+            implementation(project(":kldap-server"))
         }
     }
 }

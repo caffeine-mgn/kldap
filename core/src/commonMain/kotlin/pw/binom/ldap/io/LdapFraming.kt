@@ -19,11 +19,21 @@ import pw.binom.ldap.protocol.LdapMessage
  */
 public object LdapFraming {
     /**
-     * Reads one full LDAP message (tag + length + body) from [input] and decodes it.
-     * Throws if the leading tag is not 0x30 (the LDAPMessage SEQUENCE) or if the
-     * stream ends mid-message.
+     * Hard ceiling on one LDAP message body. A peer announces its own length in the BER
+     * prefix, so without a limit a four-byte header can make the reader allocate gigabytes.
+     * 16 MiB is far above any real directory PDU and far below an allocation that hurts.
      */
-    public suspend fun read(input: ByteReadChannel): LdapMessage {
+    public const val MAX_MESSAGE_SIZE: Int = 16 * 1024 * 1024
+
+    /**
+     * Reads one full LDAP message (tag + length + body) from [input] and decodes it.
+     * Throws if the leading tag is not 0x30 (the LDAPMessage SEQUENCE), if the announced
+     * length exceeds [maxMessageSize], or if the stream ends mid-message.
+     */
+    public suspend fun read(
+        input: ByteReadChannel,
+        maxMessageSize: Int = MAX_MESSAGE_SIZE,
+    ): LdapMessage {
         val tag = input.readByte()
         require(tag == 0x30.toByte()) {
             val t = tag.toInt() and 0xFF
@@ -36,6 +46,9 @@ public object LdapFraming {
             "Expected LDAPMessage SEQUENCE tag 0x30, got 0x$hex"
         }
         val length = readBerLength(input)
+        require(length in 0..maxMessageSize) {
+            "LDAP message length $length exceeds the limit of $maxMessageSize bytes"
+        }
         val body = ByteArray(length)
         readFully(input, body, 0, length)
 

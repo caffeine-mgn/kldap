@@ -13,20 +13,37 @@ public class LdapConnectionConfig {
     /** Server port. Defaults are applied by the [ssl] field — see [ldapConnect]. */
     public var port: Int = 0
 
-    /** When `true`, negotiate TLS over the TCP socket (LDAPS, port 636 by default). */
+    /**
+     * LDAPS: TLS from the first byte (port 636 by default).
+     * Takes precedence over [startTls] when both are set.
+     */
     public var ssl: Boolean = false
 
     /**
+     * StartTLS (RFC 4511 §4.14): connect in plaintext on the standard LDAP port, then
+     * negotiate TLS via the extended request. Ignored when [ssl] is set.
+     */
+    public var startTls: Boolean = false
+
+    /**
      * Server name for the TLS SNI extension and hostname verification.
-     * Defaults to [host] when [ssl] is `true`.
+     * Defaults to [host] when TLS is used.
      */
     public var serverName: String? = null
 
     /**
-     * When `true`, TLS peer certificates are accepted without verification.
-     * **Never use in production** — intended for tests against self-signed servers.
+     * When `true`, TLS peer certificates are accepted without verification
+     * (hostname check included). **Never use in production** — intended for
+     * tests against self-signed servers.
      */
     public var trustAll: Boolean = false
+
+    /**
+     * Private CA certificates (DER) to trust for the server certificate — for servers
+     * behind a corporate/private CA. Hostname verification stays on, so pair it with a
+     * correct [serverName]. Meaningless with [trustAll].
+     */
+    public var trustedCaCertificates: List<ByteArray> = emptyList()
 
     /**
      * Coroutine context used for the underlying socket's selector and (for TLS) the

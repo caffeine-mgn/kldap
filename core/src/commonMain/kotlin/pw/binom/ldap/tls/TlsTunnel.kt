@@ -3,6 +3,7 @@ package pw.binom.ldap.tls
 import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.ByteWriteChannel
+import io.ktor.utils.io.close
 import io.ktor.utils.io.readAvailable
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.CoroutineScope
@@ -16,17 +17,25 @@ import pw.binom.tls.socket.SSLContext
 import pw.binom.tls.socket.SSLSession
 
 /**
- * Bridges a [SSLSession] to ktor-io [ByteReadChannel] / [ByteWriteChannel], so the
- * LDAP connection layer keeps its streaming coroutine model while TLS is provided by
- * `pw.binom.tls`.
+ * A TLS tunnel between two ktor channels: the LDAP layer writes plaintext into
+ * [output] and reads plaintext from [input]; raw TLS records travel over the socket
+ * channels handed to the factories.
  *
- * Why not `pw.binom.tls.socket.TlsConnection`: its `read`/`write` are blocking and
- * **single-flight** (read and write may not overlap; OpenSSL `SSL*` is not
- * thread-safe). kldap runs a continuous background reader while requests are being
- * written, so a blocking `TlsConnection` would deadlock the first write. This tunnel
- * instead drives the raw [SSLSession] state machine (`readNet`/`writeNet`/`readApp`/
- * `writeApp`) from a pair of coroutines that never block while holding the session:
- * all session calls are short, non-blocking and serialized through [sessionLock].
+ * Design notes (learned the expensive way, against pw.binom/tls 0.1.0):
+ *  - the handshake is driven *lazily* by the pumps — [SSLSession.handshake] is a
+ *    blocking loop over a synchronous transport and does not fit two independent
+ *    coroutines; `writeApp`/`readApp` on a not-yet-handshaked engine return
+ *    WANT_READ/WANT_WRITE and the pumps feed the exchange between them, exactly as
+ *    a plain data round takes the opposite direction;
+ *  - every feed round drains app data first, then net records, under one session
+ *    lock, and emits outside the lock so a slow socket never deadlocks the session;
+ *  - a zero-length `writeNet` probe re-drives the engine when netIn still holds
+ *    bytes that produced nothing on the last pass (JVM `tryUnwrap` stops at
+ *    BUFFER_UNDERFLOW and needs another look after the rest of a record arrives);
+ *  - when the engine reports WANT_READ mid-write, the writer waits on [progress],
+ *    which the reader signals after every parse round — without it the two pumps
+ *    spin against each other; when it reports "consumed 0, no want-read" the writer
+ *    retries a bounded number of times and then fails loudly instead of hanging.
  */
 public class LdapTlsTunnel private constructor(
     private val session: SSLSession,
@@ -34,24 +43,30 @@ public class LdapTlsTunnel private constructor(
     private val rawOutput: ByteWriteChannel,
     context: kotlin.coroutines.CoroutineContext,
 ) : AutoCloseable {
-
     private val scope = CoroutineScope(context + SupervisorJob())
-
     private val sessionLock = Mutex()
+
+    /** Both pumps forward to [rawOutput]/[appIn]; serialize emits so records never interleave. */
+    private val emitLock = Mutex()
+
+    /** Signalled whenever a pump fed/parsed something, so the writer may retry. */
     private val progress = Channel<Unit>(Channel.CONFLATED)
 
     private val appIn = ByteChannel(autoFlush = true)
     private val appOut = ByteChannel(autoFlush = true)
 
-    /** Decrypted application bytes coming from the peer. */
-    val input: ByteReadChannel get() = appIn
+    /** Decrypted application bytes from the peer. */
+    public val input: ByteReadChannel get() = appIn
 
-    /** Application bytes to encrypt and send to the peer. */
-    val output: ByteWriteChannel get() = appOut
+    /** Plaintext bytes to encrypt and send to the peer. */
+    public val output: ByteWriteChannel get() = appOut
 
     private val netIn = ByteArray(NET_BUF_SIZE)
     private val netOut = ByteArray(NET_BUF_SIZE)
     private val appBuf = ByteArray(NET_BUF_SIZE)
+
+    /** Bytes accepted from the socket but not yet consumed by the session (full netIn). */
+    private var carry: ByteArray? = null
 
     init {
         scope.launch { pumpRead() }
@@ -59,49 +74,80 @@ public class LdapTlsTunnel private constructor(
     }
 
     override fun close() {
-        scope.cancel("TlsTunnel closed")
-        runCatching { session.shutdown() }
+        scope.cancel()
         runCatching { session.close() }
         runCatching { appIn.close() }
         runCatching { appOut.close() }
+        progress.close()
     }
 
     /**
-     * Reads TLS records from the socket, feeds them to the session, and pushes the
-     * decrypted output (and any session-generated records) onward.
+     * Reads TLS records from the socket, feeds them to the session and forwards the
+     * decrypted bytes plus whatever the session owes the peer.
      */
     private suspend fun pumpRead() {
         try {
             while (true) {
-                val n = rawInput.readAvailable(netIn, 0, netIn.size)
-                if (n < 0) break
-                if (n == 0) continue
+                // 1. Probe: re-drive the engine over bytes it already holds (partial
+                //    records, deferred handshake tasks) without waiting on the socket.
                 var net: ByteArray? = null
                 var app: ByteArray? = null
                 sessionLock.withLock {
-                    session.writeNet(netIn, 0, n)
+                    session.writeNet(EMPTY, 0, 0)
                     net = drainNetLocked()
                     app = drainAppLocked()
                 }
-                net?.let { emit(rawOutput, it) }
-                app?.let { emit(appIn, it) }
+                emitAll(net, app)
                 progress.trySend(Unit)
+
+                // 2. Retry bytes that did not fit into the session last round.
+                val pending = carry
+                if (pending != null) {
+                    val leftover = feed(pending, pending.size)
+                    carry = leftover
+                    if (leftover != null) continue
+                }
+
+                // 3. Wait for the next socket chunk.
+                val n = rawInput.readAvailable(netIn, 0, netIn.size)
+                if (n < 0) break
+                if (n == 0) continue
+                carry = feed(netIn, n)
             }
         } catch (_: Throwable) {
-            fail()
+            // fall through to fail()
         } finally {
-            runCatching { appIn.close() }
+            fail()
         }
     }
 
     /**
-     * Reads plaintext from the application and encrypts it into the socket.
-     *
-     * Mirrors the order proven by `TlsConnection.write`: ship whatever the session already
-     * owes the peer *before* handing it new plaintext. The outbound record buffer is not
-     * armed until a [SSLSession.readNet] has been made, so a first `writeApp` on a fresh
-     * session overflows and consumes nothing.
+     * Feeds [length] bytes of [src] into the session, draining and forwarding
+     * everything produced in between. Returns the unconsumed tail (netIn was full)
+     * or null when everything went in.
      */
+    private suspend fun feed(
+        src: ByteArray,
+        length: Int,
+    ): ByteArray? {
+        var offset = 0
+        var net: ByteArray? = null
+        var app: ByteArray? = null
+        sessionLock.withLock {
+            while (offset < length) {
+                val consumed = session.writeNet(src, offset, length - offset)
+                if (consumed <= 0) break
+                offset += consumed
+                app = appendAll(app, drainAppLocked())
+                net = appendAll(net, drainNetLocked())
+            }
+        }
+        emitAll(net, app)
+        progress.trySend(Unit)
+        return if (offset >= length) null else src.copyOfRange(offset, length)
+    }
+
+    /** Encrypts application bytes toward the socket, keeping the session's debts first. */
     private suspend fun pumpWrite() {
         val plain = ByteArray(NET_BUF_SIZE)
         try {
@@ -110,16 +156,20 @@ public class LdapTlsTunnel private constructor(
                 if (n < 0) break
                 if (n == 0) continue
                 var offset = 0
+                var stalls = 0
                 while (offset < n) {
                     var net: ByteArray? = null
                     var app: ByteArray? = null
                     var wantRead = false
+                    var consumed: Int
                     sessionLock.withLock {
+                        // Deliver anything the session already owes the peer first.
                         net = drainNetLocked()
                         val status = session.writeApp(plain, offset, n - offset)
-                        offset += status.bytes
+                        consumed = status.bytes
+                        offset += consumed
+                        app = appendAll(app, drainAppLocked())
                         net = appendAll(net, drainNetLocked())
-                        app = drainAppLocked()
                         when (status.state) {
                             SSLSession.State.OK, SSLSession.State.WANT_WRITE -> Unit
                             SSLSession.State.WANT_READ -> wantRead = true
@@ -127,27 +177,44 @@ public class LdapTlsTunnel private constructor(
                                 throw LdapTlsException("TLS session closed during write")
                             SSLSession.State.ERROR ->
                                 throw LdapTlsException("TLS write failed")
-                            else -> Unit
                         }
                     }
-                    net?.let { emit(rawOutput, it) }
-                    app?.let { emit(appIn, it) }
-                    if (wantRead && offset < n) progress.receive()
+                    emitAll(net, app)
+                    if (consumed == 0 && !wantRead) {
+                        // The engine took nothing and asks for no peer data: retrying
+                        // without new input cannot change that. Fail after a few rounds.
+                        if (++stalls > MAX_STALL_ROUNDS) {
+                            throw LdapTlsException("TLS write made no progress ($offset of $n bytes)")
+                        }
+                    } else {
+                        stalls = 0
+                    }
+                    if (wantRead && offset < n) {
+                        // Wait until the reader has fed the peer's bytes to the engine.
+                        progress.receive()
+                    }
                 }
             }
         } catch (_: Throwable) {
+            // fall through to fail()
+        } finally {
             fail()
+        }
+    }
+
+    private suspend fun emitAll(
+        net: ByteArray?,
+        app: ByteArray?,
+    ) {
+        if (net == null && app == null) return
+        emitLock.withLock {
+            net?.let { emit(rawOutput, it) }
+            app?.let { emit(appIn, it) }
         }
     }
 
     private fun drainNetLocked(): ByteArray? = accumulate {
         session.readNet(netOut, 0, netOut.size)
-    }
-
-    private fun appendAll(acc: ByteArray?, more: ByteArray?): ByteArray? {
-        if (more == null) return acc
-        if (acc == null) return more
-        return append(acc, more, more.size)
     }
 
     private fun drainAppLocked(): ByteArray? {
@@ -170,7 +237,20 @@ public class LdapTlsTunnel private constructor(
         return out
     }
 
-    private fun append(acc: ByteArray?, src: ByteArray, length: Int): ByteArray {
+    private fun appendAll(
+        acc: ByteArray?,
+        more: ByteArray?,
+    ): ByteArray? {
+        if (more == null) return acc
+        if (acc == null) return more
+        return append(acc, more, more.size)
+    }
+
+    private fun append(
+        acc: ByteArray?,
+        src: ByteArray,
+        length: Int,
+    ): ByteArray {
         if (acc == null) return src.copyOf(length)
         val merged = ByteArray(acc.size + length)
         acc.copyInto(merged)
@@ -178,7 +258,10 @@ public class LdapTlsTunnel private constructor(
         return merged
     }
 
-    private suspend fun emit(channel: ByteWriteChannel, data: ByteArray) {
+    private suspend fun emit(
+        channel: ByteWriteChannel,
+        data: ByteArray,
+    ) {
         if (data.isEmpty()) return
         channel.writeFully(data, 0, data.size)
         channel.flush()
@@ -187,10 +270,15 @@ public class LdapTlsTunnel private constructor(
     private fun fail() {
         runCatching { appIn.close() }
         runCatching { appOut.close() }
+        progress.close()
     }
 
     public companion object {
-        /** Wraps a socket pair as a TLS client tunnel. */
+        private const val NET_BUF_SIZE = 16 * 1024
+        private const val MAX_STALL_ROUNDS = 64
+        private val EMPTY = ByteArray(0)
+
+        /** Client tunnel: verifies the peer certificate against [serverName] (SNI included). */
         public fun client(
             rawInput: ByteReadChannel,
             rawOutput: ByteWriteChannel,
@@ -205,7 +293,7 @@ public class LdapTlsTunnel private constructor(
             context = context,
         )
 
-        /** Wraps a socket pair as a TLS server tunnel. */
+        /** Server tunnel: presents the context's certificate chain to the connecting peer. */
         public fun server(
             rawInput: ByteReadChannel,
             rawOutput: ByteWriteChannel,
@@ -217,10 +305,11 @@ public class LdapTlsTunnel private constructor(
             rawOutput = rawOutput,
             context = context,
         )
-
-        private const val NET_BUF_SIZE = 16 * 1024
     }
 }
 
-/** Raised when the TLS layer fails to write/negotiate. */
-public class LdapTlsException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
+/** Raised when the TLS layer fails to negotiate or write. */
+public class LdapTlsException(
+    message: String,
+    cause: Throwable? = null,
+) : RuntimeException(message, cause)
