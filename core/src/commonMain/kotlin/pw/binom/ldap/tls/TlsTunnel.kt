@@ -27,8 +27,10 @@ import pw.binom.tls.socket.SSLSession
  *    coroutines; `writeApp`/`readApp` on a not-yet-handshaked engine return
  *    WANT_READ/WANT_WRITE and the pumps feed the exchange between them, exactly as
  *    a plain data round takes the opposite direction;
- *  - every feed round drains app data first, then net records, under one session
- *    lock, and emits outside the lock so a slow socket never deadlocks the session;
+ *  - every feed round drains app data first, then net records, under one [sessionLock],
+ *    and hands the batch to [egress] inside that same critical section; the socket write
+ *    itself happens later in [egressLoop], so a slow peer never holds the session and
+ *    never reorders records — see the ordering note below;
  *  - the zero-length `writeNet` probe passes [netProbe], never an empty array: on the
  *    JVM such a call still re-drives `tryUnwrap` over the bytes the engine already
  *    holds (SSLEngine stops at BUFFER_UNDERFLOW and sometimes needs one more look),
@@ -41,7 +43,16 @@ import pw.binom.tls.socket.SSLSession
  *  - when the engine reports WANT_READ mid-write, the writer waits on [progress],
  *    which the reader signals after every parse round — without it the two pumps
  *    spin against each other; when it reports "consumed 0, no want-read" the writer
- *    retries a bounded number of times and then fails loudly instead of hanging.
+ *    retries a bounded number of times and then fails loudly instead of hanging;
+ *  - **egress is strictly ordered.** Two pumps (read and write) both make the session
+ *    produce TLS records, and records carry consecutive sequence numbers assigned at
+ *    production time. If pump A produced record N and pump M produced record N+1, they
+ *    must reach the wire as N, N+1 — a reordered pair is undecryptable and the peer
+ *    answers `bad_record_mac`. So production and enqueuing happen in one [sessionLock]
+ *    critical section, and a single [egressLoop] coroutine is the only writer of
+ *    [rawOutput] and [appIn]. Emitting straight from each pump under a separate emit
+ *    lock allowed exactly that inversion, and an emit under `sessionLock` would hold
+ *    the session across a blocking socket write.
  */
 public class LdapTlsTunnel private constructor(
     private val session: SSLSession,
@@ -51,9 +62,6 @@ public class LdapTlsTunnel private constructor(
 ) : AutoCloseable {
     private val scope = CoroutineScope(context + SupervisorJob())
     private val sessionLock = Mutex()
-
-    /** Both pumps forward to [rawOutput]/[appIn]; serialize emits so records never interleave. */
-    private val emitLock = Mutex()
 
     /** Signalled whenever a pump fed/parsed something, so the writer may retry. */
     private val progress = Channel<Unit>(Channel.CONFLATED)
@@ -66,6 +74,12 @@ public class LdapTlsTunnel private constructor(
 
     /** Plaintext bytes to encrypt and send to the peer. */
     public val output: ByteWriteChannel get() = appOut
+
+    /**
+     * Outbound TLS records and decrypted bytes, in the order the session produced them.
+     * Only [egressLoop] consumes it, so the wire order equals the production order.
+     */
+    private val egress = Channel<Egress>(Channel.UNLIMITED)
 
     private val netIn = ByteArray(NET_BUF_SIZE)
     private val netOut = ByteArray(NET_BUF_SIZE)
@@ -87,6 +101,33 @@ public class LdapTlsTunnel private constructor(
     init {
         scope.launch { pumpRead() }
         scope.launch { pumpWrite() }
+        scope.launch { egressLoop() }
+    }
+
+    /**
+     * Sole writer to [rawOutput] and [appIn]: takes egress items in production order,
+     * so TLS record sequence numbers never reach the peer permuted.
+     */
+    private suspend fun egressLoop() {
+        try {
+            for (item in egress) {
+                item.net?.let { emit(rawOutput, it) }
+                item.app?.let { emit(appIn, it) }
+            }
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            // The socket died mid-emit: no further byte can reach the peer.
+        } finally {
+            // The only place appIn is closed on the failure path. `for (item in egress)`
+            // first drains what the session had already produced — closing a channel does
+            // not discard its buffered items — so a pump that fails while records are
+            // still in flight cannot swallow the peer's decrypted data. Closing appIn
+            // straight from `fail` was exactly that: the reader saw EOF
+            // (`readUTF8Line()` returned null) although the plaintext was already unwrapped.
+            runCatching { appIn.close() }
+            fail()
+            releaseSessionOnce()
+        }
     }
 
     /**
@@ -108,6 +149,7 @@ public class LdapTlsTunnel private constructor(
      */
     override fun close() {
         scope.cancel()
+        egress.close()
         runCatching { appIn.close() }
         runCatching { appOut.close() }
         progress.close()
@@ -161,15 +203,11 @@ public class LdapTlsTunnel private constructor(
             while (true) {
                 // 1. Probe: re-drive the engine over bytes it already holds (partial
                 //    records, deferred handshake tasks) without waiting on the socket.
-                var net: ByteArray? = null
-                var app: ByteArray? = null
                 sessionLock.withLock {
                     requireOpenLocked()
                     session.writeNet(netProbe, 0, 0)
-                    net = drainNetLocked()
-                    app = drainAppLocked()
+                    emitAll(drainNetLocked(), drainAppLocked())
                 }
-                emitAll(net, app)
                 progress.trySend(Unit)
 
                 // 2. Retry bytes that did not fit into the session last round.
@@ -186,8 +224,8 @@ public class LdapTlsTunnel private constructor(
                 if (n == 0) continue
                 carry = feed(netIn, n)
             }
-        } catch (_: Throwable) {
-            // fall through to fail()
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
         } finally {
             fail()
             releaseSessionOnce()
@@ -204,19 +242,15 @@ public class LdapTlsTunnel private constructor(
         length: Int,
     ): ByteArray? {
         var offset = 0
-        var net: ByteArray? = null
-        var app: ByteArray? = null
         sessionLock.withLock {
             requireOpenLocked()
             while (offset < length) {
                 val consumed = session.writeNet(src, offset, length - offset)
                 if (consumed <= 0) break
                 offset += consumed
-                app = appendAll(app, drainAppLocked())
-                net = appendAll(net, drainNetLocked())
+                emitAll(drainNetLocked(), drainAppLocked())
             }
         }
-        emitAll(net, app)
         progress.trySend(Unit)
         return if (offset >= length) null else src.copyOfRange(offset, length)
     }
@@ -232,19 +266,18 @@ public class LdapTlsTunnel private constructor(
                 var offset = 0
                 var stalls = 0
                 while (offset < n) {
-                    var net: ByteArray? = null
-                    var app: ByteArray? = null
                     var wantRead = false
                     var consumed: Int
                     sessionLock.withLock {
                         requireOpenLocked()
                         // Deliver anything the session already owes the peer first.
-                        net = drainNetLocked()
+                        var net = drainNetLocked()
                         val status = session.writeApp(plain, offset, n - offset)
                         consumed = status.bytes
                         offset += consumed
-                        app = appendAll(app, drainAppLocked())
+                        val app = drainAppLocked()
                         net = appendAll(net, drainNetLocked())
+                        emitAll(net, app)
                         when (status.state) {
                             SSLSession.State.OK, SSLSession.State.WANT_WRITE -> Unit
                             SSLSession.State.WANT_READ -> wantRead = true
@@ -260,7 +293,6 @@ public class LdapTlsTunnel private constructor(
                             else -> Unit
                         }
                     }
-                    emitAll(net, app)
                     if (consumed == 0 && !wantRead) {
                         // The engine took nothing and asks for no peer data: retrying
                         // without new input cannot change that. Fail after a few rounds.
@@ -284,16 +316,28 @@ public class LdapTlsTunnel private constructor(
         }
     }
 
-    private suspend fun emitAll(
+    /**
+     * Hands a production batch to [egress]. Called inside [sessionLock] so the enqueue
+     * order is the session's production order; [Channel.UNLIMITED] makes [trySend]
+     * non-blocking, so the session is never held across a socket write.
+     */
+    private fun emitAll(
         net: ByteArray?,
         app: ByteArray?,
     ) {
         if (net == null && app == null) return
-        emitLock.withLock {
-            net?.let { emit(rawOutput, it) }
-            app?.let { emit(appIn, it) }
+        // A closed egress means another pump already tore the tunnel down; [egressLoop]
+        // owns appIn and will close it after draining what it has. Nothing is lost here,
+        // so the pump simply stops instead of faking EOF.
+        if (!egress.trySend(Egress(net, app)).isSuccess) {
+            throw LdapTlsException("TLS tunnel is closed")
         }
     }
+
+    private class Egress(
+        val net: ByteArray?,
+        val app: ByteArray?,
+    )
 
     private fun drainNetLocked(): ByteArray? = accumulate {
         session.readNet(netOut, 0, netOut.size)
@@ -349,8 +393,16 @@ public class LdapTlsTunnel private constructor(
         channel.flush()
     }
 
+    /**
+     * Stops production: no pump will hand anything else to [egress].
+     *
+     * Deliberately does NOT close [appIn]. That channel belongs to [egressLoop] alone,
+     * and closing it here would report EOF to the reader while decrypted bytes still sit
+     * in the egress queue — a lost "reply" that looks like a flaky tunnel. `fail` ends
+     * the producer's side; [egressLoop] drains and then closes [appIn].
+     */
     private fun fail() {
-        runCatching { appIn.close() }
+        egress.close()
         runCatching { appOut.close() }
         progress.close()
     }
