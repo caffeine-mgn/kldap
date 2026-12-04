@@ -9,8 +9,12 @@ dokka = "2.2.0"
 detekt = "2.0.0-alpha.6"
 ktlint = "14.2.0"
 vanniktech = "0.37.0"
-testcontainers = "1.21.3"
+# 2.x, not 1.21.x: Docker Engine 29 on GitHub runners rejects API pings below 1.44, and
+# 1.21.x still probes the socket at 1.32 — Testcontainers then reports "no valid Docker
+# environment" although the daemon is perfectly healthy.
+testcontainers = "2.0.5"
 junit = "5.11.4"
+slf4j = "2.0.20"
 
 [libraries]
 kotlinx-io-core = { module = "org.jetbrains.kotlinx:kotlinx-io-core", version.ref = "kotlinx-io" }
@@ -20,8 +24,9 @@ kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-c
 ktor-io = { module = "io.ktor:ktor-io", version.ref = "ktor" }
 ktor-network = { module = "io.ktor:ktor-network", version.ref = "ktor" }
 binom-tls = { module = "pw.binom:tls", version.ref = "tls" }
-testcontainers-openldap = { module = "org.testcontainers:openldap", version.ref = "testcontainers" }
-testcontainers-junit = { module = "org.testcontainers:junit-jupiter", version.ref = "testcontainers" }
+# Renamed in 2.x: every module gained the "testcontainers-" prefix.
+testcontainers-junit = { module = "org.testcontainers:testcontainers-junit-jupiter", version.ref = "testcontainers" }
+slf4j-simple = { module = "org.slf4j:slf4j-simple", version.ref = "slf4j" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
 
 [bundles]

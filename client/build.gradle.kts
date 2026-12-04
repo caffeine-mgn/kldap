@@ -36,6 +36,10 @@ kotlin {
             implementation(kotlin("test"))
             implementation(libs.testcontainers.junit)
             implementation(libs.junit.jupiter)
+            // Testcontainers logs over SLF4J. Without a binding the Docker-detection strategies
+            // stay silent, and a CI failure then leaves you guessing which socket was tried.
+            // Runtime-only and jvmTest-only: this is diagnostics for the container suites alone.
+            runtimeOnly(libs.slf4j.simple)
             // E2E TLS tests drive the embedded server as the peer.
             implementation(project(":kldap-server"))
         }

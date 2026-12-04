@@ -56,3 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gone: forgetting it silently skipped the suites that guard the wire format, and a
   self-consistent-but-wrong codec is exactly what they catch. `./gradlew test` runs
   everything else and needs no container daemon.
+- Testcontainers 1.21.3 → 2.0.5 (modules renamed to the `testcontainers-` prefix). On
+  GitHub Actions runners Docker Engine 29 rejects API calls below version 1.44, while
+  1.21.x still probes the socket at 1.32; every container then failed to start with
+  "Could not find a valid Docker environment" although the daemon was healthy. A
+  `slf4j-simple` runtime dependency was added to the JVM test source set of `kldap-client`
+  so the detection strategies log what they actually tried.
