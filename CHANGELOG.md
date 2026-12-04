@@ -49,6 +49,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - TLS for both directions: StartTLS extended operation (RFC 4511 §4.14) and LDAPS
   on the client, `LdapServerTls`/`ldaps` on the server, with `requireTlsForSimpleBind`
   enforcing RFC 4513 §6.4.1.
+- `:kldap-ldap-sync-service` (JVM): a standalone LDAPS/StartTLS directory service over
+  one SQLite file, intended to front Kanidm and feed its `ldap-sync`. JSON config with
+  `--check-config`/`--generate-config`/`--hash-password`, PBKDF2-HMAC-SHA256
+  `userPassword`, deny-by-default access policy with hidden attributes, and RFC 4533
+  sync served from the change journal (`MODIFICATIONS_AS_ADD`, the phrasing the Rust
+  `ldap3` consumer reads). See *The directory service* in the README.
 
 ### Changed
 - Integration suites are selected by the JUnit tag `@Tag("integration")` and run via

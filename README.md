@@ -3,6 +3,10 @@
 **Kotlin Multiplatform LDAP client** — a small LDAPv3 (RFC 4511) client library
 that works on any Kotlin Multiplatform target: JVM, Linux, Windows, macOS, and iOS.
 
+Beyond the client this repository holds an embeddable server and a standalone
+**LDAPS/StartTLS directory service** (`:kldap-ldap-sync-service`) whose stated
+purpose is to sit in front of Kanidm and feed its `ldap-sync` consumer.
+
 Built on top of [Ktor Network](https://github.com/ktorio/ktor)-`ktor-network`
 for TCP and its own ASN.1 BER codec. No reactive runtime, no JVM-only
 dependencies in the wire core — everything is `commonMain`.
@@ -232,7 +236,7 @@ this client — see the open task below.
 ## Repository layout
 
 ```
-pw/binom/ldap/
+pw/binom/ldap/            ← client stack (commonMain unless noted)
 ├── asn1/       ← ASN.1 BER codec (tag/length/integer/octet-string/oid)
 ├── protocol/   ← RFC 4511 messages, ops, filter AST, controls
 ├── transport/  ← TCP + TLS sockets (ktor-network)
@@ -240,7 +244,99 @@ pw/binom/ldap/
 ├── client/     ← high-level LdapClient + response events
 ├── domain/     ← Dn, SearchEntry, SearchScope, Filter DSL, LdapBindResult
 └── exception/  ← LdapException hierarchy
+
+pw/binom/ldap/server/     ← embeddable server: LdapServer, LdapDirectory,
+                            InMemoryDirectory, RFC 4533 sync engine
+
+pw/binom/ldap/service/    ← standalone directory service (JVM only)
+├── Dns / Passwords / AttributeCodec        ← naming, hashing, value codec
+├── ServiceConfig                            ← JSON config + CLI flags
+├── DirectoryStore / InMemoryStore / SqliteStore
+├── Directory        ← the tree, the schema, the access policy, the sync journal
+└── Main.kt          ← LDAPS + StartTLS listeners over one Directory
 ```
+
+The service is a JVM target: SQLite and the JDK TLS provider are what it is made
+of. The client and server stacks stay multiplatform.
+
+## The directory service
+
+A standalone service that answers LDAPS and StartTLS from one SQLite file, and
+advertises RFC 4533 so Kanidm's `ldap-sync` can consume it.
+
+```bash
+./gradlew :kldap-ldap-sync-service:installDist
+service/build/install/kldap-ldap-sync-service/bin/kldap-ldap-sync-service \
+  --config /etc/kldap/config.json
+```
+
+`distZipCustom` adds the sample `etc/` material for a self-contained deployment; there
+is no shadow jar, the install layout is what ships.
+
+Configuration is JSON. Other flags: `--check-config` prints the configuration as
+understood with secrets elided, `--generate-config <path>` writes a starting file,
+`--hash-password <secret>` prints a `userPassword` hash you can paste in.
+
+```json
+{
+  "host": "0.0.0.0",
+  "port": 389,
+  "ldapsPort": 636,
+  "database": "/var/lib/kldap/directory.db",
+  "tls": { "certificate": "/etc/kldap/cert.der", "privateKey": "/etc/kldap/key.der" },
+  "directory": {
+    "suffix": "dc=example,dc=org",
+    "admins": [{ "dn": "cn=sync,dc=example,dc=org", "password": "…" }]
+  },
+  "access": { "allowAnonymousRead": false, "hiddenAttributes": ["userPassword"] }
+}
+```
+
+`ldapsPort: 0` means no TLS-from-the-first-byte listener; StartTLS is offered on the
+plaintext port whenever `tls` is present. A non-zero `ldapsPort` without `tls` is
+ignored with a line in the log — the process keeps serving plaintext on `port`, so
+check that line if LDAPS does not answer. Certificate and key are DER — leaf-first
+chain and PKCS#8 key; the `openssl` commands that produce them are in `TlsConfig`.
+Admin DNs are created on first start and are ordinary accounts afterwards, so
+`ldapsearch` add/modify/delete work under them. `userPassword` is never stored in
+the clear (PBKDF2-HMAC-SHA256, self-describing) and is hidden from searches by
+default — Kanidm needs to authenticate against it, not to read it.
+
+Two properties carry the Kanidm case:
+
+- **Every entry keeps `entryUUID` across a rename**, and reports `entryDN`
+  alongside it. RFC 4533 says an object carries the same UUID for its whole life,
+  including across `modDN`; losing that makes the synchronizer see every rename
+  as a delete plus an add. Tested through `Directory` itself.
+- **A cookie older than the change window forces a full refresh.** The window is
+  bounded, so a stored cookie can still be well-formed and still describe nothing
+  that survives — the answer is then `ESYNC_REFRESH_REQUIRED`, never a small delta
+  quietly missing deletions. This belongs to `SyncEngine` and is tested there
+  (`expiredCookieAsksForRefreshUnlessHinted`); the service inherits it, contributing
+  mutations and nothing else. Its size is the one service knob not yet in the
+  config file — see *Open tasks* below.
+
+The access policy is the other half of the same honesty: entries a reader may not
+see are not counted into a sync ID set either, because an ID set claims to name
+everything that reader is owed.
+
+Storage is one SQLite file. An LDAP write is all-or-nothing there, because a
+synchronizer faithfully copies whatever a half-committed crash left behind and
+spreads it to every consumer.
+
+### Open tasks
+
+1. Move the change-window size into the config file. `Directory` builds its
+   `SyncEngine` with the default 100 000-record window; a deployment fronting a
+   busy Kanidm cannot raise it without a rebuild, and a window that is too small
+   turns every slow consumer into a full refresh.
+2. Item 17 of the client tasks below: this client over LDAPS/StartTLS against a
+   real OpenLDAP. `ServiceEndToEndTest` meets a TLS listener of our own making,
+   which proves our server and our client agree — not that a third party accepts
+   either.
+3. Kanidm `ldap-sync` against this service end to end, in a container, with the
+   refresh → delta → delete → rename sequence observed from Kanidm's side. That is
+   the product's only real acceptance test; everything above it is plumbing.
 
 ## Tasks: RFC 4533 Content Synchronization (syncrepl source)
 
