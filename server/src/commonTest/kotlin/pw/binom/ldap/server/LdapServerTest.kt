@@ -42,8 +42,7 @@ class LdapServerTest {
             "ou=people,dc=example,dc=org",
             "objectClass" to listOf("top", "organizationalUnit"),
             "ou" to listOf("people"),
-        )
-        .put(
+        ).put(
             "uid=alice,ou=people,dc=example,dc=org",
             "objectClass" to listOf("top", "person"),
             "uid" to listOf("alice"),
@@ -125,7 +124,11 @@ class LdapServerTest {
             assertEquals("uid=alice,ou=people,dc=example,dc=org", entry.objectName)
             assertEquals(
                 "Anderson",
-                entry.attributes.first { it.type == "sn" }.values.single().decodeToString(),
+                entry.attributes
+                    .first { it.type == "sn" }
+                    .values
+                    .single()
+                    .decodeToString(),
             )
             val done = wire.recv().op
             assertTrue(done is LdapProtocolOp.SearchResultDone)
@@ -185,7 +188,8 @@ class LdapServerTest {
                     2,
                     LdapProtocolOp.ModifyRequest(
                         dn,
-                        listOf(Modification(ChangeOperation.REPLACE, PartialAttribute("sn", listOf("Jung".encodeToByteArray())))),
+                        listOf(Modification(ChangeOperation.REPLACE, PartialAttribute("sn", listOf("Jung"
+                            .encodeToByteArray())))),
                     ),
                 ),
             )
@@ -193,7 +197,11 @@ class LdapServerTest {
 
             wire.send(searchRequest(3, dn, SearchScope.BASE_OBJECT, LdapFilter.present("objectClass")))
             val entry = wire.recv().op as LdapProtocolOp.SearchResultEntry
-            assertEquals("Jung", entry.attributes.first { it.type == "sn" }.values.single().decodeToString())
+            assertEquals("Jung", entry.attributes
+                .first { it.type == "sn" }
+                .values
+                .single()
+                .decodeToString())
             wire.recv() // searchResultDone
 
             wire.send(LdapMessage(4, LdapProtocolOp.DelRequest(dn)))
@@ -316,7 +324,8 @@ class LdapServerTest {
             try {
                 LdapFraming.write(
                     tunnel.output,
-                    LdapMessage(2, LdapProtocolOp.BindRequest(3, "uid=alice,ou=people,dc=example,dc=org", Authentication.Simple("secret"))),
+                    LdapMessage(2, LdapProtocolOp
+                        .BindRequest(3, "uid=alice,ou=people,dc=example,dc=org", Authentication.Simple("secret"))),
                 )
                 val bound = withTimeout(TIMEOUT_MS) { LdapFraming.read(tunnel.input) }
                 assertEquals(2, bound.messageId)
@@ -344,7 +353,8 @@ class LdapServerTest {
                 serverName = "test",
             )
             try {
-                LdapFraming.write(tunnel.output, LdapMessage(1, LdapProtocolOp.BindRequest(3, "", Authentication.Simple(""))))
+                LdapFraming
+                    .write(tunnel.output, LdapMessage(1, LdapProtocolOp.BindRequest(3, "", Authentication.Simple(""))))
                 val bound = withTimeout(TIMEOUT_MS) { LdapFraming.read(tunnel.input) }
                 assertEquals(ResultCode.SUCCESS, bound.op.resultCode())
             } finally {

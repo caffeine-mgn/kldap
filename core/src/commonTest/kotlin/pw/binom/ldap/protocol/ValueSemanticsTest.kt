@@ -145,7 +145,11 @@ class ValueSemanticsTest {
             Authentication.Simple("other"),
         )
         val sasl = Authentication.Sasl("DIGEST-MD5", byteArrayOf(1, 2))
-        assertEquals(sasl, Authentication.Sasl("DIGEST-MD5", byteArrayOf(1, 2)), "Sasl must compare mechanism and creds")
+        assertEquals(
+            sasl,
+            Authentication.Sasl("DIGEST-MD5", byteArrayOf(1, 2)),
+            "Sasl must compare mechanism and creds",
+        )
         assertEquals(sasl.hashCode(), Authentication.Sasl("DIGEST-MD5", byteArrayOf(1, 2)).hashCode())
         assertNotEquals(sasl, Authentication.Sasl("CRAM-MD5", byteArrayOf(1, 2)), "mechanism must participate")
         assertNotEquals(sasl, Authentication.Sasl("DIGEST-MD5", byteArrayOf(1, 3)), "credentials must participate")
@@ -234,13 +238,17 @@ class ValueSemanticsTest {
         assertEquals(ok.hashCode(), LdapProtocolOp.BindResponse(LdapResult(ResultCode.SUCCESS, "", "")).hashCode())
         assertNotEquals(
             ok,
-            LdapProtocolOp.BindResponse(result = LdapResult(ResultCode.SUCCESS, "", ""), serverSaslCreds = byteArrayOf(1)),
+            LdapProtocolOp
+                .BindResponse(result = LdapResult(ResultCode.SUCCESS, "", ""), serverSaslCreds = byteArrayOf(1)),
             "serverSaslCreds must participate in equality",
         )
         assertNotEquals(ok, LdapProtocolOp.BindResponse(LdapResult(ResultCode.INVALID_CREDENTIALS, "", "")))
 
         val withReferral = LdapResult(ResultCode.REFERRAL, referrals = listOf("ldap://other.example.com/dc=example"))
-        assertEquals(withReferral, LdapResult(ResultCode.REFERRAL, referrals = listOf("ldap://other.example.com/dc=example")))
+        assertEquals(
+            withReferral,
+            LdapResult(ResultCode.REFERRAL, referrals = listOf("ldap://other.example.com/dc=example")),
+        )
         assertNotEquals(withReferral, LdapResult(ResultCode.REFERRAL), "referrals must participate in equality")
     }
 
@@ -251,7 +259,8 @@ class ValueSemanticsTest {
         // take: any field the decoder drops or mis-orders shows up here as an inequality.
         val messages =
             listOf(
-                LdapMessage(1, LdapProtocolOp.BindRequest(version = 3, name = "", authentication = Authentication.Simple(""))),
+                LdapMessage(1, LdapProtocolOp
+                    .BindRequest(version = 3, name = "", authentication = Authentication.Simple(""))),
                 LdapMessage(
                     2,
                     LdapProtocolOp.BindResponse(
@@ -287,25 +296,32 @@ class ValueSemanticsTest {
                         attributes =
                             listOf(
                                 PartialAttribute("uid", listOf("alice".encodeToByteArray())),
-                                PartialAttribute("mail", listOf("a@example.com".encodeToByteArray(), "al@example.com".encodeToByteArray())),
+                                PartialAttribute("mail", listOf("a@example.com".encodeToByteArray(), "al@example.com"
+                                    .encodeToByteArray())),
                             ),
                     ),
                 ),
-                LdapMessage(6, LdapProtocolOp.SearchResultDone(LdapResult(ResultCode.SUCCESS, "", "", listOf("ldap://h2/dc=x")))),
+                LdapMessage(6, LdapProtocolOp
+                    .SearchResultDone(LdapResult(ResultCode.SUCCESS, "", "", listOf("ldap://h2/dc=x")))),
                 LdapMessage(
                     7,
                     LdapProtocolOp.ModifyRequest(
                         dn = "cn=b",
                         changes =
                             listOf(
-                                Modification(ChangeOperation.ADD, PartialAttribute("sn", listOf("X".encodeToByteArray()))),
+                                Modification(
+                                    ChangeOperation.ADD,
+                                    PartialAttribute("sn", listOf("X".encodeToByteArray())),
+                                ),
                                 Modification(ChangeOperation.DELETE, PartialAttribute("seeAlso", emptyList())),
                             ),
                     ),
                 ),
-                LdapMessage(8, LdapProtocolOp.AddRequest("cn=n", listOf(PartialAttribute("objectClass", listOf("person".encodeToByteArray()))))),
+                LdapMessage(8, LdapProtocolOp
+                    .AddRequest("cn=n", listOf(PartialAttribute("objectClass", listOf("person".encodeToByteArray()))))),
                 LdapMessage(9, LdapProtocolOp.DelRequest("uid=zed,dc=example,dc=com")),
-                LdapMessage(10, LdapProtocolOp.ModifyDNRequest("cn=old", newRdn = "cn=new", deleteOldRdn = true, newSuperior = "ou=x")),
+                LdapMessage(10, LdapProtocolOp
+                    .ModifyDNRequest("cn=old", newRdn = "cn=new", deleteOldRdn = true, newSuperior = "ou=x")),
                 LdapMessage(11, LdapProtocolOp.ModifyDNRequest("cn=old2", newRdn = "cn=old2", deleteOldRdn = false)),
                 LdapMessage(12, LdapProtocolOp.CompareRequest("cn=c", "sn", "V".encodeToByteArray())),
                 LdapMessage(13, LdapProtocolOp.SearchResultReference(listOf("ldap://h1/dc=a", "ldap://h2/dc=b"))),
@@ -313,14 +329,22 @@ class ValueSemanticsTest {
                 LdapMessage(
                     15,
                     LdapProtocolOp.ExtendedRequest("1.3.6.1.4.1.4203.1.11.3", byteArrayOf(1, 2, 3)),
-                    controls = listOf(Control("1.2.840.113556.1.4.319", critical = false, value = byteArrayOf(0x30, 0x03))),
+                    controls =
+                        listOf(
+                            Control("1.2.840.113556.1.4.319", critical = false, value = byteArrayOf(0x30, 0x03)),
+                        ),
                 ),
             )
 
         for (original in messages) {
             val decoded = LdapMessage.decode(original.encode())
-            assertEquals(original, decoded, "message ${original.messageId} (${original.op::class.simpleName}) must survive a round trip")
-            assertEquals(original.hashCode(), decoded.hashCode(), "equal messages must hash alike: ${original.messageId}")
+            val opName = original.op::class.simpleName
+            assertEquals(original, decoded, "message ${original.messageId} ($opName) must survive a round trip")
+            assertEquals(
+                original.hashCode(),
+                decoded.hashCode(),
+                "equal messages must hash alike: ${original.messageId}",
+            )
         }
     }
 

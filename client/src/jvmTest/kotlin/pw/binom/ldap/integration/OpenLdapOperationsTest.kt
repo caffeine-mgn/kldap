@@ -108,7 +108,10 @@ class OpenLdapOperationsTest {
                 val dn = c.userDnOf("cmpuser")
 
                 assertEquals(ResultCode.COMPARE_TRUE, client.compare(dn, "sn", "Doe".encodeToByteArray()).resultCode())
-                assertEquals(ResultCode.COMPARE_FALSE, client.compare(dn, "sn", "Nope".encodeToByteArray()).resultCode())
+                assertEquals(
+                    ResultCode.COMPARE_FALSE,
+                    client.compare(dn, "sn", "Nope".encodeToByteArray()).resultCode(),
+                )
             }
         }
     }
@@ -133,7 +136,10 @@ class OpenLdapOperationsTest {
                         ),
                     )
                 assertEquals(ResultCode.SUCCESS, mod.resultCode())
-                assertEquals("Roe", client.searchOne(dn, SearchScope.BASE_OBJECT, LdapFilter.Present("uid"))?.op?.firstString("sn"))
+                assertEquals("Roe", client
+                    .searchOne(dn, SearchScope.BASE_OBJECT, LdapFilter.Present("uid"))
+                    ?.op
+                    ?.firstString("sn"))
             }
         }
     }
@@ -148,7 +154,10 @@ class OpenLdapOperationsTest {
                 val old = c.userDnOf("renuser")
 
                 assertEquals(ResultCode.SUCCESS, client.modifyDn(old, "uid=renuser2", deleteOldRdn = true).resultCode())
-                assertNull(client.searchOne(old, SearchScope.BASE_OBJECT, LdapFilter.Present("uid")), "old DN must be gone")
+                assertNull(
+                    client.searchOne(old, SearchScope.BASE_OBJECT, LdapFilter.Present("uid")),
+                    "old DN must be gone",
+                )
                 assertNotNull(
                     client.searchOne(c.userDnOf("renuser2"), SearchScope.BASE_OBJECT, LdapFilter.Present("uid")),
                     "renamed entry must exist",
@@ -168,7 +177,9 @@ class OpenLdapOperationsTest {
 
                 val target = "ou=moved,${c.baseDn}"
                 val mkOu =
-                    client.add(target, listOf(PartialAttribute("objectClass", listOf("organizationalUnit".encodeToByteArray()))))
+                    client
+                        .add(target, listOf(PartialAttribute("objectClass", listOf("organizationalUnit"
+                            .encodeToByteArray()))))
                 assertEquals(ResultCode.SUCCESS, mkOu.resultCode(), "create $target")
 
                 addPerson(client, c, "mvuser")
@@ -182,7 +193,10 @@ class OpenLdapOperationsTest {
                 val atNew = client.searchOne("uid=mvuser,$target", SearchScope.BASE_OBJECT, LdapFilter.Present("uid"))
                 assertNotNull(atNew, "entry must be reachable under the new superior")
                 assertEquals("uid=mvuser,$target", atNew.op.objectName)
-                assertNull(client.searchOne(src, SearchScope.BASE_OBJECT, LdapFilter.Present("uid")), "old DN must be empty")
+                assertNull(
+                    client.searchOne(src, SearchScope.BASE_OBJECT, LdapFilter.Present("uid")),
+                    "old DN must be empty",
+                )
             }
         }
     }
@@ -198,8 +212,15 @@ class OpenLdapOperationsTest {
                 val dn = c.userDnOf("deluser")
 
                 assertEquals(ResultCode.SUCCESS, client.delete(dn).resultCode())
-                assertNull(client.searchOne(dn, SearchScope.BASE_OBJECT, LdapFilter.Present("uid")), "entry must be gone")
-                assertEquals(ResultCode.NO_SUCH_OBJECT, client.delete(dn).resultCode(), "second delete must report noSuchObject")
+                assertNull(
+                    client.searchOne(dn, SearchScope.BASE_OBJECT, LdapFilter.Present("uid")),
+                    "entry must be gone",
+                )
+                assertEquals(
+                    ResultCode.NO_SUCH_OBJECT,
+                    client.delete(dn).resultCode(),
+                    "second delete must report noSuchObject",
+                )
             }
         }
     }
@@ -316,7 +337,9 @@ class OpenLdapOperationsTest {
         // every application tag agrees with the server.
         OpenLdapContainer.started().use { c ->
             withClient(c) { client ->
-                assertEquals(ResultCode.SUCCESS, client.bind(c.adminDn, Authentication.Simple(c.adminPassword)).resultCode())
+                assertEquals(ResultCode.SUCCESS, client
+                    .bind(c.adminDn, Authentication.Simple(c.adminPassword))
+                    .resultCode())
 
                 addPerson(client, c, "lifeuser", surname = "Smith")
                 val dn = c.userDnOf("lifeuser")
@@ -332,11 +355,16 @@ class OpenLdapOperationsTest {
                 assertEquals("Smith", entry.op.firstString("sn"))
                 assertTrue(entry.message.controls.isEmpty())
 
-                assertEquals(ResultCode.COMPARE_TRUE, client.compare(dn, "sn", "Smith".encodeToByteArray()).resultCode())
+                assertEquals(
+                    ResultCode.COMPARE_TRUE,
+                    client.compare(dn, "sn", "Smith".encodeToByteArray()).resultCode(),
+                )
                 assertEquals(ResultCode.SUCCESS, client.bind(dn, Authentication.Simple("secret")).resultCode())
                 assertNotNull(client.searchOne(dn, SearchScope.BASE_OBJECT, LdapFilter.Present("uid")))
 
-                assertEquals(ResultCode.SUCCESS, client.bind(c.adminDn, Authentication.Simple(c.adminPassword)).resultCode())
+                assertEquals(ResultCode.SUCCESS, client
+                    .bind(c.adminDn, Authentication.Simple(c.adminPassword))
+                    .resultCode())
                 assertEquals(ResultCode.SUCCESS, client.delete(dn).resultCode())
             }
         }
@@ -354,7 +382,10 @@ class OpenLdapOperationsTest {
                 addPerson(client, c, "failbind")
                 val dn = c.userDnOf("failbind")
 
-                assertEquals(ResultCode.INVALID_CREDENTIALS, client.bind(dn, Authentication.Simple("nope")).resultCode())
+                assertEquals(
+                    ResultCode.INVALID_CREDENTIALS,
+                    client.bind(dn, Authentication.Simple("nope")).resultCode(),
+                )
                 assertEquals(ResultCode.STRONGER_AUTH_REQUIRED, client.delete(dn).resultCode())
 
                 client.bind(c.adminDn, Authentication.Simple(c.adminPassword))

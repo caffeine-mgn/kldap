@@ -126,7 +126,12 @@ public sealed class LdapProtocolOp {
                 filter == other.filter &&
                 attributes == other.attributes
 
-        override fun hashCode(): Int = baseDn.hashCode() * 31 + scope.hashCode() * 31 + derefAliases.hashCode() * 31 + sizeLimit.hashCode() * 31 + timeLimit.hashCode() * 31 + typesOnly.hashCode() * 31 + filter.hashCode() * 31 + attributes.hashCode()
+        override fun hashCode(): Int =
+            baseDn.hashCode() * 31 + scope.hashCode() * 31 + derefAliases.hashCode() * 31 + sizeLimit.hashCode() * 31 +
+                timeLimit.hashCode() * 31 +
+                typesOnly.hashCode() * 31 +
+                filter.hashCode() * 31 +
+                attributes.hashCode()
 
         override fun toString(): String = "SearchRequest(baseDn='$baseDn', scope=$scope, filter=$filter)"
     }
@@ -280,7 +285,8 @@ public sealed class LdapProtocolOp {
                 deleteOldRdn == other.deleteOldRdn &&
                 newSuperior == other.newSuperior
 
-        override fun hashCode(): Int = dn.hashCode() * 31 + newRdn.hashCode() * 31 + deleteOldRdn.hashCode() * 31 + newSuperior.hashCode()
+        override fun hashCode(): Int =
+            dn.hashCode() * 31 + newRdn.hashCode() * 31 + deleteOldRdn.hashCode() * 31 + newSuperior.hashCode()
 
         override fun toString(): String = "ModifyDNRequest(dn='$dn', newRdn='$newRdn')"
     }
@@ -388,7 +394,10 @@ public sealed class LdapProtocolOp {
         override fun hashCode(): Int =
             result.hashCode() * 31 + responseName.hashCode() * 31 + (responseValue?.contentHashCode() ?: 0)
 
-        override fun toString(): String = "ExtendedResponse($result${if (responseName != null) ", $responseName" else ""})"
+        override fun toString(): String {
+            val name = if (responseName != null) ", $responseName" else ""
+            return "ExtendedResponse($result$name)"
+        }
     }
 
     /**

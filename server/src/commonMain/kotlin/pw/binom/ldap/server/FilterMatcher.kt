@@ -75,8 +75,7 @@ public object FilterMatcher {
             .filter {
                 val t = it.type.lowercase()
                 t == wanted || (wanted.indexOf(';') < 0 && t.substringBefore(';') == base)
-            }
-            .flatMap(PartialAttribute::values)
+            }.flatMap(PartialAttribute::values)
     }
 
     private fun equalsBytes(a: ByteArray, b: ByteArray): Boolean =

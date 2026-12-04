@@ -70,4 +70,4 @@ internal fun BerReader.readLdapResult(): LdapResult =
             } else {
                 emptyList()
             },
-        )
+    )

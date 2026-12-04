@@ -23,22 +23,19 @@ class InMemoryDirectoryTest {
             "dc=example,dc=org",
             "objectClass" to listOf("top", "domain"),
             "dc" to listOf("example"),
-        )
-        .put(
+        ).put(
             "uid=alice,dc=example,dc=org",
             "objectClass" to listOf("top", "person", "inetOrgPerson"),
             "uid" to listOf("alice"),
             "sn" to listOf("Anderson"),
             "cn" to listOf("Alice Anderson"),
             "userPassword" to listOf("secret"),
-        )
-        .put(
+        ).put(
             "uid=bob,dc=example,dc=org",
             "objectClass" to listOf("top", "person"),
             "uid" to listOf("bob"),
             "sn" to listOf("Miller"),
-        )
-        .put(
+        ).put(
             "ou=people,dc=example,dc=org",
             "objectClass" to listOf("top", "organizationalUnit"),
             "ou" to listOf("people"),
@@ -65,7 +62,9 @@ class InMemoryDirectoryTest {
 
     @Test
     fun bindUnknownDnFails() {
-        assertEquals(ResultCode.NO_SUCH_OBJECT, dir().bindSync("uid= nobody ,dc=example,dc=org".replace(" ", ""), "x").code)
+        assertEquals(ResultCode.NO_SUCH_OBJECT, dir()
+            .bindSync("uid= nobody ,dc=example,dc=org".replace(" ", ""), "x")
+            .code)
     }
 
     @Test
@@ -111,7 +110,13 @@ class InMemoryDirectoryTest {
 
     @Test
     fun searchSizeLimitTruncates() {
-        val r = dir().searchSync("dc=example,dc=org", SearchScope.WHOLE_SUBTREE, LdapFilter.present("objectClass"), sizeLimit = 2)
+        val r = dir()
+            .searchSync(
+                "dc=example,dc=org",
+                SearchScope.WHOLE_SUBTREE,
+                LdapFilter.present("objectClass"),
+                sizeLimit = 2,
+            )
         assertEquals(2, r.entries.size)
     }
 
@@ -123,7 +128,10 @@ class InMemoryDirectoryTest {
             LdapFilter.eq("uid", "alice"),
             attributes = listOf("sn"),
         )
-        val attrs = r.entries.single().attributes.map { it.type.lowercase() }
+        val attrs = r.entries
+            .single()
+            .attributes
+            .map { it.type.lowercase() }
         assertEquals(listOf("sn"), attrs)
     }
 
@@ -138,7 +146,9 @@ class InMemoryDirectoryTest {
             ),
         )
         assertEquals(ResultCode.SUCCESS, res.code)
-        assertEquals(1, d.searchSync("dc=example,dc=org", SearchScope.WHOLE_SUBTREE, LdapFilter.eq("uid", "carol")).entries.size)
+        assertEquals(1, d
+            .searchSync("dc=example,dc=org", SearchScope.WHOLE_SUBTREE, LdapFilter.eq("uid", "carol"))
+            .entries.size)
     }
 
     @Test
@@ -178,10 +188,16 @@ class InMemoryDirectoryTest {
         // no value matches -> NO_SUCH_ATTRIBUTE
         assertEquals(
             ResultCode.NO_SUCH_ATTRIBUTE,
-            d.modifySync(
-                "uid=alice,dc=example,dc=org",
-                listOf(Modification(ChangeOperation.DELETE, PartialAttribute("sn", listOf("nope".encodeToByteArray())))),
-            ).code,
+            d
+                .modifySync(
+                    "uid=alice,dc=example,dc=org",
+                    listOf(
+                        Modification(
+                            ChangeOperation.DELETE,
+                            PartialAttribute("sn", listOf("nope".encodeToByteArray())),
+                        ),
+                    ),
+                ).code,
         )
         // delete the whole attribute
         val ok = d.modifySync(
@@ -228,8 +244,12 @@ class InMemoryDirectoryTest {
     @Test
     fun compareTrueFalseAndMissing() {
         val d = dir()
-        assertEquals(ResultCode.COMPARE_TRUE, d.compareSync("uid=alice,dc=example,dc=org", "sn", "Anderson".encodeToByteArray()).code)
-        assertEquals(ResultCode.COMPARE_FALSE, d.compareSync("uid=alice,dc=example,dc=org", "sn", "Nope".encodeToByteArray()).code)
+        assertEquals(ResultCode.COMPARE_TRUE, d
+            .compareSync("uid=alice,dc=example,dc=org", "sn", "Anderson".encodeToByteArray())
+            .code)
+        assertEquals(ResultCode.COMPARE_FALSE, d
+            .compareSync("uid=alice,dc=example,dc=org", "sn", "Nope".encodeToByteArray())
+            .code)
         assertEquals(ResultCode.NO_SUCH_OBJECT, d.compareSync("uid=ghost,dc=example,dc=org", "sn", ByteArray(0)).code)
     }
 
@@ -291,7 +311,9 @@ private fun InMemoryDirectory.modifyDnSync(
 private fun InMemoryDirectory.compareSync(dn: String, attribute: String, value: ByteArray): DirectoryResult =
     kotlinx.coroutines.runBlocking { compare(dn, attribute, value) }
 
-private fun InMemoryDirectory.findSync(dn: String): LdapEntry? = all().firstOrNull { it.dn.equals(dn, ignoreCase = true) }
+private fun InMemoryDirectory.findSync(dn: String): LdapEntry? = all().firstOrNull {
+    it.dn.equals(dn, ignoreCase = true)
+}
 
 private fun LdapEntry.attributeOrNull(name: String): PartialAttribute? =
     attributes.firstOrNull { it.type.equals(name, ignoreCase = true) }
