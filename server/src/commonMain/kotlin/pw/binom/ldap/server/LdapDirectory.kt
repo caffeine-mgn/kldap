@@ -98,12 +98,46 @@ public class ChangeOutcome(
 }
 
 /**
+ * Who is asking, as the protocol layer knows it: the identity of the last successful bind
+ * on this connection (RFC 4513 §5.1) and whether the connection is protected by TLS.
+ *
+ * A directory cannot enforce any policy without this, because "only an administrator may
+ * write" is a question about the requester, not about the entry. The server passes it to
+ * every operation.
+ *
+ * [boundDn] is reported exactly as it was bound; comparing two DNs is the directory's
+ * business, and [normalizeDn] is offered for that.
+ */
+public class RequestContext(
+    /** DN this connection is bound as; null or empty when the connection is anonymous. */
+    public val boundDn: String?,
+    /** True when the connection is TLS-protected (StartTLS upgraded, or LDAPS). */
+    public val secured: Boolean = false,
+) {
+    /** Anonymous connection: never bound, or bound with an empty name. */
+    public val anonymous: Boolean get() = boundDn.isNullOrEmpty()
+
+    override fun toString(): String = "RequestContext(boundDn=$boundDn, secured=$secured)"
+
+    public companion object {
+        /** The context of an unauthenticated connection — what a bind itself arrives in. */
+        public val ANONYMOUS: RequestContext = RequestContext(boundDn = null)
+    }
+}
+
+/**
  * The storage contract an embedder implements in order to serve LDAP.
  *
  * A server built on `kldap-server` is a translation layer from RFC 4511 wire operations
  * to these calls, so a directory backed by SQL, files or a remote service plugs in by
  * implementing a handful of suspend functions. [InMemoryDirectory] ships as a working
  * reference (and is what the tests use).
+ *
+ * Most operations come in two forms: one that knows nothing about the requester, and one
+ * carrying a [RequestContext]. The server always calls the context form; its default
+ * implementation forwards to the plain one, discarding the identity. So a policy-free
+ * store overrides only the plain forms, while a store with access control overrides the
+ * context forms and leaves the plain ones alone.
  *
  * Contract rules that the protocol engine relies on:
  *  - do **not** throw for ordinary protocol outcomes (unknown entry, bad credentials):
@@ -163,6 +197,57 @@ public interface LdapDirectory {
      */
     public suspend fun compare(dn: String, attribute: String, value: ByteArray): DirectoryResult
 
+    // ---- identity-aware forms ----------------------------------------------------
+    //
+    // The server calls these. The defaults drop the identity and forward to the plain
+    // forms above, which is exactly right for a store without access control; a store
+    // with policy overrides the ones it cares about and calls `super.` — or its own plain
+    // method — to do the actual work.
+
+    /** [search] by [request]. */
+    public suspend fun search(
+        request: RequestContext,
+        baseDn: String,
+        scope: SearchScope,
+        filter: LdapFilter,
+        attributes: List<String>,
+        sizeLimit: Int,
+    ): DirectoryResult = search(baseDn, scope, filter, attributes, sizeLimit)
+
+    /** [add] by [request]. */
+    public suspend fun add(
+        request: RequestContext,
+        dn: String,
+        attributes: List<PartialAttribute>,
+    ): DirectoryResult = add(dn, attributes)
+
+    /** [modify] by [request]. */
+    public suspend fun modify(
+        request: RequestContext,
+        dn: String,
+        changes: List<Modification>,
+    ): DirectoryResult = modify(dn, changes)
+
+    /** [delete] by [request]. */
+    public suspend fun delete(request: RequestContext, dn: String): DirectoryResult = delete(dn)
+
+    /** [modifyDn] by [request]. */
+    public suspend fun modifyDn(
+        request: RequestContext,
+        dn: String,
+        newRdn: String,
+        deleteOldRdn: Boolean,
+        newSuperior: String?,
+    ): DirectoryResult = modifyDn(dn, newRdn, deleteOldRdn, newSuperior)
+
+    /** [compare] by [request]. */
+    public suspend fun compare(
+        request: RequestContext,
+        dn: String,
+        attribute: String,
+        value: ByteArray,
+    ): DirectoryResult = compare(dn, attribute, value)
+
     /**
      * Base DNs this directory serves, reported in the Root DSE (RFC 4511 §5.1).
      * An empty list makes the Root DSE omit `namingContexts`.
@@ -196,6 +281,20 @@ public interface LdapDirectory {
         oldPassword: String?,
         newPassword: String?,
     ): PasswordChange = PasswordChange.refused()
+
+    /**
+     * [changePassword] performed by [request]. The identity matters here more than
+     * anywhere: answering "reset somebody else's password" is an administrative act, and
+     * a directory that grants it must know who is asking. The server has already resolved
+     * the effective target DN — it is either the caller's own identity or, over TLS, the
+     * named user — so this is the place to refuse the latter for a non-admin.
+     */
+    public suspend fun changePassword(
+        request: RequestContext,
+        dn: String,
+        oldPassword: String?,
+        newPassword: String?,
+    ): PasswordChange = changePassword(dn, oldPassword, newPassword)
 
     public companion object {
         /**
