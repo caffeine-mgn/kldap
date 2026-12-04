@@ -204,6 +204,31 @@ DOCKER_HOST=unix:///run/podman/podman.sock \
 
 Suites join the integration goal through the JUnit tag `@Tag("integration")`.
 
+## TLS verification
+
+The tunnel (`core/.../tls/TlsTunnel.kt`) drives `pw.binom.tls` — JSSE on the JVM,
+OpenSSL on native — from two coroutines that share one `SSLSession`. Three
+properties are load-bearing, and the code comments say why:
+
+- **Ordered egress.** Both pumps can make the session produce TLS records, and record
+  *N* must reach the peer before record *N+1*; a reordered pair is undecryptable and
+  the peer answers `bad_record_mac`. So a pump hands its `(net, app)` batch to the
+  egress queue *inside* the same `sessionLock` critical section that produced it, and a
+  single pump is the only writer of the socket and of the decrypted stream.
+- **The session outlives `close()`.** `close` cancels the pumps; whichever one unwinds
+  first releases the `SSLSession` under the lock. Releasing it in `close` itself would
+  hand a native `SSL_free` to a thread that is inside `SSL_read`.
+- **Probing with a spare byte.** The zero-length `writeNet` probe is passed a
+  one-element buffer, never an empty array: on the JVM the call legitimately re-drives
+  `tryUnwrap` over bytes the engine already holds, while on native `refTo(0)` on a
+  zero-size array throws before OpenSSL is reached.
+
+Coverage today: wire-level LDAPS/StartTLS round-trips and full client-stack E2E against
+the embedded server (`TlsTransportTest`, `TlsE2eTest`) run in `./gradlew check` on the
+JVM; the tunnel is compiled for every native target. Against a **real** OpenLDAP the
+TLS path is exercised only through `ldapsearch` (the RFC 4533 sync suites), not through
+this client — see the open task below.
+
 ## Repository layout
 
 ```
@@ -240,6 +265,18 @@ Each item is closed only when its named test is green.
 - [x] 14. Integration: our server as source, consumed by our client through full refresh + delta + delete + rename scenarios (incl. cookie-expiry → 4096 path).
 - [x] 15. Docs: README usage snippets for sync source/consumer + CHANGELOG entry.
 - [x] 16. Full green `./gradlew check` on touched modules with **no new** ktlint/detekt violations vs pre-task baseline; final report.
+- [ ] 17. Integration: this **client** over **LDAPS and StartTLS against a real OpenLDAP** (Testcontainers, `@Tag("integration")`) — server cert + CA trust, hostname verification on, `trustAll` off. Today the real-server suites drive `ldapsearch`, not `ldapConnect`, so the client tunnel has never met a third-party TLS peer.
+
+### TLS task log (2026-12-04)
+
+The tunnel was adapted to `pw.binom.tls` 0.1.0 (`SSLContext.client/server`, `SSLSession`
+with `writeApp`/`readApp`/`writeNet`/`readNet`, StartTLS per RFC 4511 §4.14), and two
+concurrency defects were fixed beneath it: a session use-after-free on native (the guards
+read `sessionReleased` outside the lock) and reordered/aborted egress on every platform —
+see *TLS verification* above. Evidence: `TlsTransportTest` 30/30 green iterations on the
+patched tree against 5/30 failures on `9a7426d`, where the peer never answers at all;
+`./gradlew check` (JVM + linuxX64 + ktlint + detekt) green. Native targets compile, but no
+native TLS tests execute here — there is no OpenSSL toolchain in this environment.
 
 ## License
 

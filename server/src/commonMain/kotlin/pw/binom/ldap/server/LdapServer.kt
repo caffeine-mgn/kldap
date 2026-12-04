@@ -8,6 +8,8 @@ import io.ktor.network.sockets.openReadChannel
 import io.ktor.network.sockets.openWriteChannel
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.ByteWriteChannel
+import kotlinx.atomicfu.atomic
+import kotlinx.atomicfu.update
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -75,8 +77,20 @@ public class LdapServer private constructor(
 ) : AutoCloseable {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val sessions = mutableSetOf<LdapSession>()
-    private val sessionsLock = Mutex()
+
+    /**
+     * Live connections, as an immutable set behind an atomic reference.
+     *
+     * `close()` is not a suspend function, so it cannot take a suspendable lock — and
+     * iterating [sessions] while `acceptLoop` adds to it is a concurrent modification:
+     * it surfaces as `NoSuchElementException` from the map iterator backing the set.
+     * Copy-on-write fixes that without a lock: writers CAS a new set in, readers see a
+     * snapshot that can no longer change under them.
+     */
+    private val sessions = atomic<Set<LdapSession>>(emptySet())
+
+    /** Set once [close] begins, so a late-accepted connection cleans itself up. */
+    private val stopping = atomic(false)
 
     /** The bound TCP port; meaningful when the config asked for an ephemeral one (0). */
     public val port: Int get() = (serverSocket.localAddress as InetSocketAddress).port
@@ -118,11 +132,10 @@ public class LdapServer private constructor(
                 break // listener closed → stop accepting
             }
             val session = LdapSession(socket)
-            val accepted = sessionsLock.withLock {
-                if (sessions.size >= config.maxConnections) false else sessions.add(session)
-            }
-            if (!accepted) {
-                config.onError?.invoke(IllegalStateException("maxConnections (${config.maxConnections}) reached"))
+            if (!register(session)) {
+                if (!stopping.value) {
+                    config.onError?.invoke(IllegalStateException("maxConnections (${config.maxConnections}) reached"))
+                }
                 runCatching { socket.close() }
                 continue
             }
@@ -134,18 +147,42 @@ public class LdapServer private constructor(
                 } catch (t: Throwable) {
                     config.onError?.invoke(t)
                 } finally {
-                    sessionsLock.withLock { sessions.remove(session) }
+                    sessions.update { current -> current - session }
                     session.shutdown()
                 }
             }
         }
     }
 
+    /**
+     * Adds [session] to the live set. Returns false if the server is full or stopping,
+     * in which case the caller must close the socket itself.
+     *
+     * `stopping` is re-checked *after* publishing: if [close] took its snapshot in between,
+     * our session is already in it and gets shut down twice, which [LdapSession.shutdown]
+     * tolerates; if the snapshot predates our insert, we retract and close it here. Either
+     * way no connection survives `close()` unattended.
+     */
+    private fun register(session: LdapSession): Boolean {
+        while (true) {
+            val current = sessions.value
+            if (current.size >= config.maxConnections) return false
+            if (sessions.compareAndSet(current, current + session)) break
+        }
+        if (stopping.value) {
+            sessions.update { it - session }
+            return false
+        }
+        return true
+    }
+
     /** Stops accepting, drops all sessions and releases the port. */
     override fun close() {
+        stopping.value = true
         runCatching { serverSocket.close() }
-        val snapshot = sessions.toList()
-        snapshot.forEach { runCatching { it.shutdown() } }
+        // An immutable snapshot: writers only ever swap in a new set, so this reference
+        // cannot be modified underneath the iteration.
+        sessions.value.forEach { runCatching { it.shutdown() } }
         scope.cancel("LdapServer closed")
         runCatching { selector.close() }
     }
