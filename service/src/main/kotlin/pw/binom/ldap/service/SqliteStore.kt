@@ -80,7 +80,13 @@ internal class SqliteStore private constructor(
 
     override fun all(): List<StoredEntry> =
         synchronized(lock) {
-            db.createStatement().use { statement -> statement.executeQuery("$QUERY ORDER BY rowid") }.readEntries()
+            // The result set is read inside `use`: closing a Statement closes the ResultSet it
+            // produced, so reading it afterwards yields an empty table rather than an error.
+            // That is invisible in a unit test — and it empties every subtree search, because
+            // children are found by scanning.
+            db.createStatement().use { statement ->
+                statement.executeQuery("$QUERY ORDER BY rowid").readEntries()
+            }
         }
 
     override fun byKey(key: String): StoredEntry? =
