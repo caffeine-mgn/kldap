@@ -14,8 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Bind/Search/Modify/Add/Delete/ModifyDN/Compare/Abandon/Unbind,
   LdapFilter sealed class, LdapResult, Authentication, Control,
   SearchScope, DerefAliases, PartialAttribute, ResultCode).
-- `transport/` package: TCP + TLS (LDAP/LDAPS) over `ktor-network` +
-  `ktor-network-tls`. `LdapConnectionConfig`, `LdapTransport`,
+- `transport/` package: TCP + TLS (LDAP/LDAPS/StartTLS) over `ktor-network`
+  with `pw.binom:tls`. `LdapConnectionConfig`, `LdapTransport`,
   `ldapConnect()`.
 - `connection/` package: `LdapConnection` with message-ID correlation,
   two in-flight registries (single-shot and streaming), `send` /
@@ -38,5 +38,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gpg CLI for CI).
 - Detekt + ktlint + Dokka wired up.
 - Integration tests via Testcontainers + Bitnami OpenLDAP image
-  (opt-in via `-Dkldap.integration.enabled=true`).
+  (opt-in via `-Pkldap.integration.enabled=true`).
 - CI/CD: `.github/workflows/release.yml` triggered on tag push.
+- RFC 4533 content synchronization: `SyncRequest`/`SyncState`/`SyncDone`/`SyncInfo`
+  controls and `LdapUuid` in `kldap-core`; `InMemoryDirectory` as a sync source
+  (stable `entryUUID` per entry plus a change journal, `SyncEngineConfig` with
+  `STRICT`/`MODIFICATIONS_AS_ADD` phrasing); `syncSearch`/`syncSearchAll` returning
+  typed `SyncEvent`s in `kldap-client`. Cross-validated against OpenLDAP's `syncprov`
+  (`OpenLdapSyncTest`, gated like the other integration suites).
+- TLS for both directions: StartTLS extended operation (RFC 4511 §4.14) and LDAPS
+  on the client, `LdapServerTls`/`ldaps` on the server, with `requireTlsForSimpleBind`
+  enforcing RFC 4513 §6.4.1.

@@ -254,15 +254,15 @@ class OpenLdapSyncTest {
                             }
                         val collector =
                             async(Dispatchers.Default) {
-                                watcher
-                                    .syncSearch(
+                                val flow =
+                                    watcher.syncSearch(
                                         baseDn = container.usersBaseDn,
                                         mode = SyncRequestMode.REFRESH_AND_PERSIST,
                                         filter = probeFilter(),
                                     )
-                                    .collectUntil { event ->
-                                        event is SyncEvent.Changed && event.objectName == lateDn
-                                    }
+                                flow.collectUntil { event ->
+                                    event is SyncEvent.Changed && event.objectName == lateDn
+                                }
                             }
                         val collected = collector.await()
                         producer.await()

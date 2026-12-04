@@ -3,13 +3,17 @@
 **Kotlin Multiplatform LDAP client** — a small LDAPv3 (RFC 4511) client library
 that works on any Kotlin Multiplatform target: JVM, Linux, Windows, macOS, and iOS.
 
-Built on top of [Ktor Network](https://github.com/ktorio/ktor)-`ktor-network`/`ktor-network-tls`
-for TCP/TLS and its own ASN.1 BER codec. No reactive runtime, no JVM-only
+Built on top of [Ktor Network](https://github.com/ktorio/ktor)-`ktor-network`
+for TCP and its own ASN.1 BER codec. No reactive runtime, no JVM-only
 dependencies in the wire core — everything is `commonMain`.
 
 ## Features
 
-- **LDAP** (plaintext, port 389) and **LDAPS** (TLS, port 636) transports.
+- **LDAP** (plaintext, port 389), **LDAPS** (TLS, port 636) and **StartTLS**
+  (RFC 4511 §4.14) transports, on `pw.binom:tls` — the same TLS stack on JVM
+  (JSSE) and native (OpenSSL), so a native client is not secretly plaintext-only.
+- **Content synchronization** (RFC 4533) on both sides: the client is a consumer
+  (`syncSearch`), the server is a source. Verified against OpenLDAP `syncprov`.
 - **Bind** — anonymous, simple (DN + password). SASL GSSAPI/EXTERNAL is
   encodable but not orchestrated in phase 1.
 - **Search** — base/single-level/subtree, custom filters, paging via controls.
@@ -105,6 +109,55 @@ ldap.searchAll(
 Ready-made controls: `PagedResults`, `ServerSideSort`, `ManageDsaIT`.
 The `Control` type is open — any OID + value passes through.
 
+### Content synchronization (RFC 4533)
+
+`kldap-client` is a content-sync consumer: `syncSearch` speaks the Sync Request
+control and hands back typed events instead of raw controls.
+
+```kotlin
+import pw.binom.ldap.client.SyncEvent
+import pw.binom.ldap.domain.control.SyncRequestMode
+
+var cookie: ByteArray? = null      // null => full load, otherwise a delta
+
+val round = ldap.syncSearchAll(
+    baseDn = "dc=corp,dc=local",
+    cookie = cookie,
+    filter = Filter { present("objectClass") },
+)
+for (event in round) {
+    when (event) {
+        // entryUUID is the key: a renamed entry keeps its identity, its DN moves
+        is SyncEvent.Changed -> store.upsert(event.entryUuid, event.objectName, event.attributes)
+        is SyncEvent.Deleted -> store.drop(event.entryUuid)
+        // an exhaustive set: anything local but absent here is gone
+        is SyncEvent.IdSet -> if (event.refreshDeletes) store.retainOnly(event.entryUuids)
+        is SyncEvent.NewCookie -> cookie = event.cookie
+        is SyncEvent.RefreshPhase -> store.beginReload(event)
+        is SyncEvent.End -> cookie = event.cookie ?: cookie
+    }
+}
+// 4096 = ESYNC_REFRESH_REQUIRED: the cookie no longer describes the server — start over
+```
+
+`mode = SyncRequestMode.REFRESH_AND_PERSIST` keeps one search open and streams later
+changes over it; the flow then ends only when the connection does, so collect it with a
+predicate rather than `syncSearchAll`.
+
+Key by `entryUuid`, never by DN. DNs travel — a rename announces the same identity under a
+new name, and a consumer keyed on DN would duplicate the entry.
+
+`kldap-server` is the matching provider: `InMemoryDirectory` stamps every entry with a
+stable `LdapEntry.uuid` and journals every mutation, so a server over it answers
+synchronization without extra wiring, and its Root DSE advertises the four sync OIDs.
+`SyncEngineConfig(maxChanges, phrasing)` sets how far back a cookie reaches and whether a
+modification is announced as `modify` (`STRICT`) or as a re-`add` (`MODIFICATIONS_AS_ADD`).
+
+Note that providers differ here, and both behaviors are legal (RFC 4533 §2.3.1): OpenLDAP's
+`syncprov` answers a cookie it does not recognize with a full refresh and `success`, while
+`kldap-server` answers `ESYNC_REFRESH_REQUIRED` (4096). A consumer must branch on what
+arrived, not on which server it expects.
+
 ## Error model
 
 Operations that can reject the request raise a subclass of `LdapException`
@@ -135,7 +188,16 @@ Integration tests against a real OpenLDAP (Testcontainers + Bitnami image)
 require Docker/Podman and are opt-in:
 
 ```bash
-./gradlew jvmTest -Dkldap.integration.enabled=true
+./gradlew jvmTest -Pkldap.integration.enabled=true
+```
+
+With Podman instead of a Docker daemon, point Testcontainers at its socket and
+turn the resource-reaper off:
+
+```bash
+DOCKER_HOST=unix:///run/podman/podman.sock \
+  TESTCONTAINERS_RYUK_DISABLED=true \
+  ./gradlew jvmTest -Pkldap.integration.enabled=true
 ```
 
 ## Repository layout
@@ -170,7 +232,7 @@ Each item is closed only when its named test is green.
 - [x] 10. Root DSE advertises the four sync OIDs in `supportedControl` — test asserts presence.
 - [x] 11. Consumer: parse sync controls on client side (`SyncReplDelta` events from entry/done controls + IntermediateResponse) — wire-level tests against a scripted server.
 - [x] 12. Client API `syncSearch(base, filter, cookie, mode)` returning typed deltas + new cookie; tests against embedded `LdapServer`.
-- [ ] 13. Integration (JVM, Testcontainers, `-Pkldap.integration.enabled=true`): our consumer against **real OpenLDAP with `syncprov` overlay** — proves the wire format is genuinely RFC 4533, not self-consistent.
+- [x] 13. Integration (JVM, Testcontainers, `-Pkldap.integration.enabled=true`): our consumer against **real OpenLDAP with `syncprov` overlay** — proves the wire format is genuinely RFC 4533, not self-consistent.
 - [x] 14. Integration: our server as source, consumed by our client through full refresh + delta + delete + rename scenarios (incl. cookie-expiry → 4096 path).
 - [ ] 15. Docs: README usage snippets for sync source/consumer + CHANGELOG entry.
 - [ ] 16. Full green `./gradlew check` on touched modules with **no new** ktlint/detekt violations vs pre-task baseline; final report.
