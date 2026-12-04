@@ -464,7 +464,14 @@ class LdapServerSyncTest {
             val entryUuid = LdapUuid.parse(shown) // must be canonical text, or this throws
             // And it must be the very same identity the synchronization protocol reports.
             wire
-                .send(search(3, SyncRequest(SyncRequestMode.REFRESH_ONLY), baseDn = "uid=alice,ou=people,$base", scope = SearchScope.BASE_OBJECT))
+                .send(
+                    search(
+                        3,
+                        SyncRequest(SyncRequestMode.REFRESH_ONLY),
+                        baseDn = "uid=alice,ou=people,$base",
+                        scope = SearchScope.BASE_OBJECT,
+                    ),
+                )
             val synced = collect(wire, 3)
             assertEquals(entryUuid, synced.entries
                 .single()

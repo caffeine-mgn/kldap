@@ -66,9 +66,15 @@ class LdapClientSyncTest {
             val changed = events.require<SyncEvent.Changed>()
             assertEquals("uid=alice,ou=people", changed.objectName)
             assertEquals(alice, changed.entryUuid)
-            assertEquals("alice", changed.attributes.single().values.single().decodeToString())
+            val aliceValue = changed.attributes
+                .single()
+                .values
+                .single()
+                .decodeToString()
+            assertEquals("alice", aliceValue)
             assertIs<SyncInfo.RefreshPresent>(events.require<SyncEvent.RefreshPhase>().phase)
-            assertTrue(cookie.contentEquals(events.require<SyncEvent.NewCookie>().cookie), "newCookie must carry the offered state")
+            val newCookie = events.require<SyncEvent.NewCookie>().cookie
+            assertTrue(cookie.contentEquals(newCookie), "newCookie must carry the offered state")
 
             val end = events.require<SyncEvent.End>()
             assertEquals(ResultCode.SUCCESS, end.code)
@@ -160,7 +166,12 @@ class LdapClientSyncTest {
             },
         ) { client ->
             val events = client.collectSync("ou=people")
-            assertTrue(events.none { it is SyncEvent.Changed }, "an unsynchronized entry must not masquerade as a change")
+            assertTrue(
+                events.none {
+                    it is SyncEvent.Changed
+                },
+                "an unsynchronized entry must not masquerade as a change",
+            )
             assertEquals(ResultCode.SUCCESS, events.require<SyncEvent.End>().code)
         }
     }
@@ -173,7 +184,12 @@ class LdapClientSyncTest {
             },
         ) { client ->
             val events = withTimeout(TIMEOUT_MS) {
-                client.search(baseDn = "ou=people", scope = SearchScope.WHOLE_SUBTREE, filter = LdapFilter.Present("uid")).toList()
+                val flow = client.search(
+                    baseDn = "ou=people",
+                    scope = SearchScope.WHOLE_SUBTREE,
+                    filter = LdapFilter.Present("uid"),
+                )
+                flow.toList()
             }
             assertEquals(2, events.size)
             assertIs<LdapResponse.Entry>(events[0])

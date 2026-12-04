@@ -142,7 +142,11 @@ class EmbeddedServerSyncE2eTest {
         withServerAndClient(directory()) { client, dir ->
             dir.put("uid=carol,$baseDn", "objectClass" to listOf("inetOrgPerson"), "uid" to listOf("carol"))
             val stored: LdapUuid = assertNotNull(dir.find("uid=carol,$baseDn"), "entry must be stored").uuid!!
-            val announced = client.collect().changes().first { it.objectName == "uid=carol,$baseDn" }.entryUuid
+            val announced = client
+                .collect()
+                .changes()
+                .first { it.objectName == "uid=carol,$baseDn" }
+                .entryUuid
             assertEquals(stored, announced, "sync must report the stored entry's identity, not a copy")
         }
     }
