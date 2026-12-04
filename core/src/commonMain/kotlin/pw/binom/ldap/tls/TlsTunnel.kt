@@ -252,6 +252,12 @@ public class LdapTlsTunnel private constructor(
                                 throw LdapTlsException("TLS session closed during write")
                             SSLSession.State.ERROR ->
                                 throw LdapTlsException("TLS write failed")
+                            // An `expect enum` is never provably exhaustive in common code:
+                            // every target lists its own constants, so the compiler demands
+                            // this branch. All named states above are covered; anything else
+                            // is treated as "nothing to do this round", which the stall
+                            // guard below already bounds.
+                            else -> Unit
                         }
                     }
                     emitAll(net, app)
