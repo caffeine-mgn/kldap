@@ -184,11 +184,13 @@ where `isSuccess == false`, so you can distinguish "wrong password" from
 ./gradlew dokkaGenerateHtml # API docs
 ```
 
-Integration tests against a real OpenLDAP (Testcontainers + Bitnami image)
-require Docker/Podman and are opt-in:
+Integration tests against a real OpenLDAP (Testcontainers + Bitnami image) need a
+container daemon and live in their own goal, `integrationTest`. The ordinary `check`
+excludes them, so a plain build never waits on Docker:
 
 ```bash
-./gradlew jvmTest -Pkldap.integration.enabled=true
+./gradlew test             # every test except the integration suites — no Docker needed
+./gradlew integrationTest  # only the integration suites — Docker/Podman required
 ```
 
 With Podman instead of a Docker daemon, point Testcontainers at its socket and
@@ -197,8 +199,10 @@ turn the resource-reaper off:
 ```bash
 DOCKER_HOST=unix:///run/podman/podman.sock \
   TESTCONTAINERS_RYUK_DISABLED=true \
-  ./gradlew jvmTest -Pkldap.integration.enabled=true
+  ./gradlew integrationTest
 ```
+
+Suites join the integration goal through the JUnit tag `@Tag("integration")`.
 
 ## Repository layout
 
@@ -232,7 +236,7 @@ Each item is closed only when its named test is green.
 - [x] 10. Root DSE advertises the four sync OIDs in `supportedControl` — test asserts presence.
 - [x] 11. Consumer: parse sync controls on client side (`SyncReplDelta` events from entry/done controls + IntermediateResponse) — wire-level tests against a scripted server.
 - [x] 12. Client API `syncSearch(base, filter, cookie, mode)` returning typed deltas + new cookie; tests against embedded `LdapServer`.
-- [x] 13. Integration (JVM, Testcontainers, `-Pkldap.integration.enabled=true`): our consumer against **real OpenLDAP with `syncprov` overlay** — proves the wire format is genuinely RFC 4533, not self-consistent.
+- [x] 13. Integration (JVM, Testcontainers, `integrationTest` goal): our consumer against **real OpenLDAP with `syncprov` overlay** — proves the wire format is genuinely RFC 4533, not self-consistent.
 - [x] 14. Integration: our server as source, consumed by our client through full refresh + delta + delete + rename scenarios (incl. cookie-expiry → 4096 path).
 - [x] 15. Docs: README usage snippets for sync source/consumer + CHANGELOG entry.
 - [x] 16. Full green `./gradlew check` on touched modules with **no new** ktlint/detekt violations vs pre-task baseline; final report.

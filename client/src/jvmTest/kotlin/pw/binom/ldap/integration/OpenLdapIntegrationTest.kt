@@ -1,8 +1,8 @@
 package pw.binom.ldap.integration
 
 import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.condition.EnabledIfSystemProperty
 import pw.binom.ldap.client.LdapClient
 import pw.binom.ldap.client.firstString
 import pw.binom.ldap.protocol.Authentication
@@ -17,18 +17,11 @@ import kotlin.test.assertTrue
 /**
  * End-to-end tests against a real OpenLDAP server (bitnamilegacy image).
  *
- * Skipped by default. To run locally:
- * - Docker or Podman must be running.
- * - Pass `-Pkldap.integration.enabled=true` to gradle (the property is forwarded to the
- *   test JVM as a system property by `build.gradle.kts`).
- * - The first run pulls `bitnamilegacy/openldap:2.6.10-debian-12-r4` (~100 MB).
- *
- * Usage:
- * ```
- * ./gradlew jvmTest -Pkldap.integration.enabled=true
- * ```
+ * Tagged `integration`: runs under `./gradlew integrationTest`, skipped by a plain `check`.
+ * Docker or Podman must be running; the first run pulls
+ * `bitnamilegacy/openldap:2.6.10-debian-12-r4` (~100 MB).
  */
-@EnabledIfSystemProperty(named = "kldap.integration.enabled", matches = "true")
+@Tag(INTEGRATION_TAG)
 class OpenLdapIntegrationTest {
 
     @Test

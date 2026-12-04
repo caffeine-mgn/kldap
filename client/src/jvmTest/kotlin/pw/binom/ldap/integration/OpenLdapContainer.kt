@@ -7,9 +7,9 @@ import org.testcontainers.junit.jupiter.Testcontainers
 import java.util.UUID
 
 /**
- * Bitnami OpenLDAP test container. Disabled by default — only runs
- * when an actual Docker/Podman daemon is available AND the integration gate
- * system property `kldap.integration.enabled=true` is set (see the test class).
+ * Bitnami OpenLDAP test container. Reached only from suites tagged
+ * [INTEGRATION_TAG], i.e. from `./gradlew integrationTest`, which also requires an
+ * actual Docker/Podman daemon.
  *
  * Image: `bitnamilegacy/openldap:2.6.10-debian-12-r4`.
  *

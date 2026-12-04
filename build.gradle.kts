@@ -19,15 +19,37 @@ allprojects {
     }
 }
 
+// Two explicit goals, nothing to remember:
+//
+//   ./gradlew test             every test except the integration suites — no Docker needed
+//   ./gradlew integrationTest  only the integration suites (Testcontainers + real OpenLDAP)
+//
+// A test class joins the second group by carrying the JUnit tag `@Tag("integration")`;
+// the ordinary `jvmTest`/`check` exclude that tag, so a plain build never needs a daemon.
+val INTEGRATION_TAG = "integration"
+val INTEGRATION_TEST_TASK = "jvmIntegrationTest"
+
+val unitTestTask =
+    tasks.register("test") {
+        group = "verification"
+        description = "Runs every test except the tagged integration suites (no Docker required)."
+    }
+
+val integrationTestTask =
+    tasks.register("integrationTest") {
+        group = "verification"
+        description = "Runs only the tagged integration suites (Testcontainers: needs Docker/Podman)."
+    }
+
 subprojects {
-    // Integration tests (jvmTest/*) are JUnit 5 based and gated behind a system property so
-    // a plain `check` never depends on Docker. Forward the Gradle property of the same name
-    // to the test JVM: ./gradlew :kldap-client:jvmTest -Pkldap.integration.enabled=true
     tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
-        useJUnitPlatform()
-        providers.gradleProperty("kldap.integration.enabled")
-            .orNull
-            ?.let { systemProperty("kldap.integration.enabled", it) }
+        useJUnitPlatform {
+            if (name == INTEGRATION_TEST_TASK) {
+                includeTags(INTEGRATION_TAG)
+            } else {
+                excludeTags(INTEGRATION_TAG)
+            }
+        }
     }
 
     // Signing configuration shared by all publications. Properties reach subprojects from a
@@ -56,6 +78,23 @@ subprojects {
             extensions.configure(org.gradle.plugins.signing.SigningExtension::class.java) {
                 useInMemoryPgpKeys(decodedKey, keyId, password)
             }
+        }
+    }
+}
+
+// Aggregate the module tasks into the two root goals: `allTests` is the KMP aggregate over
+// every runnable target, `jvmIntegrationTest` exists only where it was registered. Done after
+// evaluation because discovering these tasks means realizing them, and doing that mid-configuration
+// trips Dokka ("Circular evaluation detected"). A lazy `matching {}. configureEach {}` is no good
+// either: nothing else depends on `allTests`, so it would never be realized and the root goals
+// would quietly run nothing.
+gradle.projectsEvaluated {
+    subprojects.forEach { subproject ->
+        subproject.tasks.findByName("allTests")?.let { allTests ->
+            unitTestTask.configure { dependsOn(allTests) }
+        }
+        subproject.tasks.findByName(INTEGRATION_TEST_TASK)?.let { integration ->
+            integrationTestTask.configure { dependsOn(integration) }
         }
     }
 }

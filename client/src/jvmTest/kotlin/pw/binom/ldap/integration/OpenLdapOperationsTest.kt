@@ -1,8 +1,8 @@
 package pw.binom.ldap.integration
 
 import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.condition.EnabledIfSystemProperty
 import pw.binom.ldap.client.LdapClient
 import pw.binom.ldap.client.LdapResponse
 import pw.binom.ldap.client.firstString
@@ -30,12 +30,12 @@ import kotlin.test.assertTrue
  * referrals read greedily over `serverSaslCreds`. All of that re-decodes happily with our own
  * decoder and is rejected by a real server.
  *
- * Skipped unless `-Pkldap.integration.enabled=true`:
+ * Part of the `integrationTest` goal; excluded from `check` by the `@Tag` on the class:
  * ```
- * DOCKER_HOST=unix:///run/podman/podman.sock ./gradlew jvmTest -Pkldap.integration.enabled=true
+ * DOCKER_HOST=unix:///run/podman/podman.sock ./gradlew integrationTest
  * ```
  */
-@EnabledIfSystemProperty(named = "kldap.integration.enabled", matches = "true")
+@Tag("integration")
 class OpenLdapOperationsTest {
 
     private fun <R> withClient(

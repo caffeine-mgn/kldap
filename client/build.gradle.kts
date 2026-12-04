@@ -1,3 +1,4 @@
+import org.gradle.api.tasks.testing.Test
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.konan.target.HostManager
 
@@ -39,6 +40,26 @@ kotlin {
             implementation(project(":kldap-server"))
         }
     }
+}
+
+// Second explicit goal: the integration suites only. Same classes and same classpath as
+// `jvmTest`, differing solely by the JUnit tag filter (see the root build script) — so it is
+// deliberately not part of `check`.
+//
+// The classpath is read through a bare provider rather than `jvmTestTask.map {}`: the latter
+// makes Gradle infer a dependency on the `jvmTest` task itself, so `integrationTest` would have
+// run every unit test first and failed on one before reaching the container suites. Compiling
+// the tests is the only real prerequisite.
+val jvmTestTask = tasks.named<Test>("jvmTest")
+val jvmTestClassesTask = tasks.named("jvmTestClasses")
+
+val jvmIntegrationTest by tasks.registering(Test::class) {
+    description = "Runs the tagged integration suites against a real OpenLDAP (needs Docker/Podman)."
+    group = "verification"
+    dependsOn(jvmTestClassesTask)
+    testClassesDirs = files(providers.provider { jvmTestTask.get().testClassesDirs })
+    classpath = files(providers.provider { jvmTestTask.get().classpath })
+    shouldRunAfter(jvmTestTask)
 }
 
 detekt {

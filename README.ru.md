@@ -187,10 +187,12 @@ Bind **не** кидает на «неверный пароль» — возвр
 ```
 
 Интеграционные тесты против реального OpenLDAP (Testcontainers + образ
-Bitnami) требуют Docker/Podman и опциональны:
+Bitnami) требуют контейнерный демон и вынесены в отдельную задачу `integrationTest`.
+Обычная `check` их исключает, поэтому простой билд никогда не ждёт Docker:
 
 ```bash
-./gradlew jvmTest -Pkldap.integration.enabled=true
+./gradlew test             # все тесты, кроме интеграционных — Docker не нужен
+./gradlew integrationTest  # только интеграционные — нужен Docker/Podman
 ```
 
 С Podman вместо Docker-демона Testcontainers указывают на сокет и отключают
@@ -199,8 +201,10 @@ reaper ресурсов:
 ```bash
 DOCKER_HOST=unix:///run/podman/podman.sock \
   TESTCONTAINERS_RYUK_DISABLED=true \
-  ./gradlew jvmTest -Pkldap.integration.enabled=true
+  ./gradlew integrationTest
 ```
+
+К интеграционной задаче класс подключается тегом JUnit `@Tag("integration")`.
 
 ## Структура
 

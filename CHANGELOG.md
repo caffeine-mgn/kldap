@@ -37,15 +37,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Maven publishing via vanniktech-maven-publish (in-memory PGP +
   gpg CLI for CI).
 - Detekt + ktlint + Dokka wired up.
-- Integration tests via Testcontainers + Bitnami OpenLDAP image
-  (opt-in via `-Pkldap.integration.enabled=true`).
+- Integration tests via Testcontainers + Bitnami OpenLDAP image, isolated in their
+  own `integrationTest` goal (`@Tag("integration")`), so `check` runs without Docker.
 - CI/CD: `.github/workflows/release.yml` triggered on tag push.
 - RFC 4533 content synchronization: `SyncRequest`/`SyncState`/`SyncDone`/`SyncInfo`
   controls and `LdapUuid` in `kldap-core`; `InMemoryDirectory` as a sync source
   (stable `entryUUID` per entry plus a change journal, `SyncEngineConfig` with
   `STRICT`/`MODIFICATIONS_AS_ADD` phrasing); `syncSearch`/`syncSearchAll` returning
   typed `SyncEvent`s in `kldap-client`. Cross-validated against OpenLDAP's `syncprov`
-  (`OpenLdapSyncTest`, gated like the other integration suites).
+  (`OpenLdapSyncTest`, tagged into the `integrationTest` goal like the other suites).
 - TLS for both directions: StartTLS extended operation (RFC 4511 §4.14) and LDAPS
   on the client, `LdapServerTls`/`ldaps` on the server, with `requireTlsForSimpleBind`
   enforcing RFC 4513 §6.4.1.
+
+### Changed
+- Integration suites are selected by the JUnit tag `@Tag("integration")` and run via
+  `./gradlew integrationTest`. The previous `-Pkldap.integration.enabled=true` property is
+  gone: forgetting it silently skipped the suites that guard the wire format, and a
+  self-consistent-but-wrong codec is exactly what they catch. `./gradlew test` runs
+  everything else and needs no container daemon.

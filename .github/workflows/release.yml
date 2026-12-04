@@ -28,8 +28,8 @@ jobs:
       - name: Build and test
         run: ./gradlew check --no-daemon
 
-  # Integration tests run against a real OpenLDAP server started by Testcontainers and
-  # are gated behind a Gradle property, so plain `check` silently skips them. Without this
+  # Integration tests talk to a real OpenLDAP server started by Testcontainers, so they need a
+  # container daemon and are excluded from `check` by their `@Tag("integration")`. Without this
   # job a codec regression that only a real server notices would reach main unnoticed.
   integration:
     name: Integration tests (OpenLDAP)
@@ -48,14 +48,16 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Run integration tests
-        run: ./gradlew jvmTest -Pkldap.integration.enabled=true --no-daemon
+        run: ./gradlew integrationTest --no-daemon
 
       - name: Upload test reports on failure
         uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: integration-test-reports
-          path: build/test-results/jvmTest/
+          path: |
+            client/build/test-results/jvmIntegrationTest/
+            client/build/reports/tests/jvmIntegrationTest/
           retention-days: 7
 
   publish:

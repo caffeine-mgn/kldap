@@ -5,8 +5,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.condition.EnabledIfSystemProperty
 import pw.binom.ldap.client.LdapClient
 import pw.binom.ldap.client.SyncEvent
 import pw.binom.ldap.client.firstString
@@ -35,9 +35,10 @@ import kotlin.test.assertTrue
  * we would prefer it read: hence assertions on identity and payload, and none on which state code
  * slapd happens to choose for a modify.
  *
- * Skipped unless `-Pkldap.integration.enabled=true` — see [OpenLdapContainer].
+ * Tagged `integration` — runs under `./gradlew integrationTest`, not under `check`.
+ * See [OpenLdapContainer] for the daemon requirements.
  */
-@EnabledIfSystemProperty(named = "kldap.integration.enabled", matches = "true")
+@Tag(INTEGRATION_TAG)
 class OpenLdapSyncTest {
 
     private val probeSn = "SyncProbe"
