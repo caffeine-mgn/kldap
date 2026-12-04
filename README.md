@@ -234,8 +234,8 @@ Each item is closed only when its named test is green.
 - [x] 12. Client API `syncSearch(base, filter, cookie, mode)` returning typed deltas + new cookie; tests against embedded `LdapServer`.
 - [x] 13. Integration (JVM, Testcontainers, `-Pkldap.integration.enabled=true`): our consumer against **real OpenLDAP with `syncprov` overlay** — proves the wire format is genuinely RFC 4533, not self-consistent.
 - [x] 14. Integration: our server as source, consumed by our client through full refresh + delta + delete + rename scenarios (incl. cookie-expiry → 4096 path).
-- [ ] 15. Docs: README usage snippets for sync source/consumer + CHANGELOG entry.
-- [ ] 16. Full green `./gradlew check` on touched modules with **no new** ktlint/detekt violations vs pre-task baseline; final report.
+- [x] 15. Docs: README usage snippets for sync source/consumer + CHANGELOG entry.
+- [x] 16. Full green `./gradlew check` on touched modules with **no new** ktlint/detekt violations vs pre-task baseline; final report.
 
 ## License
 
