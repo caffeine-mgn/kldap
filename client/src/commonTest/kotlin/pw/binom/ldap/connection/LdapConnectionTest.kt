@@ -106,7 +106,12 @@ class LdapConnectionTest {
 
     @Test
     fun closeFailsPendingSend() = runBlocking(Dispatchers.Default) {
-        withServer(blockServer = true) { port ->
+        // count = 0: the peer must stay silent. With a reply in flight the response can win
+        // the race against close() and send() legitimately returns — which is not what this
+        // test asserts. The timeout keeps a regression from hanging the suite: before
+        // registerSingle() consulted `closed`, an await() nobody completed could stall here
+        // indefinitely.
+        withServer(count = 0, blockServer = true) { port ->
             val transport = ldapConnect(LdapConnectionConfig().apply {
                 host = "127.0.0.1"
                 this.port = port
@@ -133,9 +138,11 @@ class LdapConnectionTest {
             // Let the send actually register in inFlight and start awaiting.
             kotlinx.coroutines.yield()
             conn.close()
-            sendJob.join()
-            val failure = result.await()
-            assertTrue(failure != null, "send() should have failed after close()")
+            withTimeout(15_000) {
+                sendJob.join()
+                val failure = result.await()
+                assertTrue(failure != null, "send() should have failed after close()")
+            }
         }
     }
 

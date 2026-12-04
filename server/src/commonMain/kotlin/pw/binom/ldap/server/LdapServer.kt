@@ -110,9 +110,16 @@ public class LdapServer private constructor(
             // caller's scope never completes. The server owns it and closes it in close().
             val selector = SelectorManager(Dispatchers.Default)
             try {
+                // SO_REUSEADDR on the listener: a server that was just closed leaves its
+                // accepted connections in TIME_WAIT, and without this flag an immediate
+                // rebind of the same port fails with BindException. Standard practice for
+                // any listener that is expected to restart (see LdapServerTest
+                // .serverCloseReleasesPort).
                 val socket = aSocket(selector)
                     .tcp()
-                    .bind(InetSocketAddress(config.host, config.port))
+                    .bind(InetSocketAddress(config.host, config.port)) {
+                        reuseAddress = true
+                    }
                 val ssl = config.tls?.context
                 return LdapServer(directory, config, socket, selector, ssl)
             } catch (t: Throwable) {

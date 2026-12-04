@@ -94,6 +94,9 @@ public class LdapConnection internal constructor(
         val id = nextMessageId()
         val message = LdapMessage(id, op, controls)
         val deferred = CompletableDeferred<LdapMessage>()
+        // Registration happens under [inFlightLock] and fails fast if [close] already ran:
+        // close() fails the registrations it can see, so a request registered afterwards
+        // would await a response that can never arrive - the socket is gone.
         registerSingle(id, deferred)
         try {
             writeMutex.withLock { LdapFraming.write(transport.output, message) }
@@ -224,14 +227,31 @@ public class LdapConnection internal constructor(
         }
     }
 
-    private fun registerSingle(id: Int, deferred: CompletableDeferred<LdapMessage>) =
-        synchronized(inFlightLock) { inFlight[id] = deferred }
+    private fun registerSingle(id: Int, deferred: CompletableDeferred<LdapMessage>) {
+        val alreadyClosed = synchronized(inFlightLock) {
+            if (closed.value) true else {
+                inFlight[id] = deferred
+                false
+            }
+        }
+        // Dekker ordering with [close]: `closed` is set before close() takes this lock to
+        // fail what it can see. So either we register first and close() fails us, or we see
+        // `closed` here and refuse - never an await() that nobody will ever complete.
+        if (alreadyClosed) throw LdapEndOfStreamException("Connection closed")
+    }
 
     private fun deregisterSingle(id: Int) =
         synchronized(inFlightLock) { inFlight.remove(id) }
 
-    private fun registerStream(id: Int, channel: Channel<LdapMessage>) =
-        synchronized(inFlightLock) { inFlightStreams[id] = channel }
+    private fun registerStream(id: Int, channel: Channel<LdapMessage>) {
+        val alreadyClosed = synchronized(inFlightLock) {
+            if (closed.value) true else {
+                inFlightStreams[id] = channel
+                false
+            }
+        }
+        if (alreadyClosed) throw LdapEndOfStreamException("Connection closed")
+    }
 
     private fun deregisterStream(id: Int) =
         synchronized(inFlightLock) { inFlightStreams.remove(id) }
