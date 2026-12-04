@@ -4,6 +4,8 @@ ktor = "3.6.0"
 kotlinx-io = "0.9.1"
 kotlinx-atomicfu = "0.33.0"
 kotlinx-coroutines = "1.11.0"
+kotlinx-serialization = "1.9.0"
+sqlite-jdbc = "3.51.3.0"
 tls = "0.1.0"
 dokka = "2.2.0"
 detekt = "2.0.0-alpha.6"
@@ -28,11 +30,14 @@ binom-tls = { module = "pw.binom:tls", version.ref = "tls" }
 testcontainers-junit = { module = "org.testcontainers:testcontainers-junit-jupiter", version.ref = "testcontainers" }
 slf4j-simple = { module = "org.slf4j:slf4j-simple", version.ref = "slf4j" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
+kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinx-serialization" }
+sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "sqlite-jdbc" }
 
 [bundles]
 
 [plugins]
 kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
 kotlinx-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 dokka = { id = "org.jetbrains.dokka", version.ref = "dokka" }
 vanniktech-maven-publish = { id = "com.vanniktech.maven.publish", version.ref = "vanniktech" }
