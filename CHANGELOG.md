@@ -62,3 +62,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "Could not find a valid Docker environment" although the daemon was healthy. A
   `slf4j-simple` runtime dependency was added to the JVM test source set of `kldap-client`
   so the detection strategies log what they actually tried.
+
+### Fixed
+- `LdapConnection.send`/`sendAndStream` could await a response that would never arrive: the
+  message was published into the in-flight registry without consulting `closed`, so a
+  request that registered just after `close()` was invisible to the sweep that fails pending
+  sends, and the caller hung on a socket that was already gone. Registration now happens
+  under the in-flight lock and refuses when `close()` has run, ordered Dekker-style against
+  it (`closed` is set before `close()` takes that lock) — either the request registers and
+  gets failed, or it sees `closed` and throws `LdapEndOfStreamException`.
+- `LdapServer.start` binds its listener with `SO_REUSEADDR`. Without it a server that
+  restarts on the same port loses to the `TIME_WAIT` left by the previous run's accepted
+  connections and dies with `BindException`.

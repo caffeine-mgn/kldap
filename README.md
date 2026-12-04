@@ -177,6 +177,12 @@ Bind never raises for a rejected password — it returns `LdapBindResult`
 where `isSuccess == false`, so you can distinguish "wrong password" from
 "server unreachable".
 
+Transport-level failures are a different family: `LdapEndOfStreamException` (a plain
+`RuntimeException`, not an `LdapException`) means the connection died or was closed while a
+request was outstanding. In particular a request that races `LdapConnection.close()` raises
+it rather than waiting for a response the closed connection can never deliver — `send()`
+either gets its reply or fails, it cannot hang.
+
 ## Build
 
 ```bash

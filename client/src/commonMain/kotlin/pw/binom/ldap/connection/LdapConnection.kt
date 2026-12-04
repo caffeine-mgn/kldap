@@ -227,30 +227,35 @@ public class LdapConnection internal constructor(
         }
     }
 
+    // Dekker ordering with [close]: `closed` is set before close() takes this lock to fail
+    // what it can see. So either we register first and close() fails us, or we see
+    // `closed` here and refuse - never an await() that nobody will ever complete.
     private fun registerSingle(id: Int, deferred: CompletableDeferred<LdapMessage>) {
-        val alreadyClosed = synchronized(inFlightLock) {
-            if (closed.value) true else {
-                inFlight[id] = deferred
+        val accepted = synchronized(inFlightLock) {
+            if (closed.value) {
                 false
+            } else {
+                inFlight[id] = deferred
+                true
             }
         }
-        // Dekker ordering with [close]: `closed` is set before close() takes this lock to
-        // fail what it can see. So either we register first and close() fails us, or we see
-        // `closed` here and refuse - never an await() that nobody will ever complete.
-        if (alreadyClosed) throw LdapEndOfStreamException("Connection closed")
+        if (!accepted) throw LdapEndOfStreamException("Connection closed")
     }
 
     private fun deregisterSingle(id: Int) =
         synchronized(inFlightLock) { inFlight.remove(id) }
 
     private fun registerStream(id: Int, channel: Channel<LdapMessage>) {
-        val alreadyClosed = synchronized(inFlightLock) {
-            if (closed.value) true else {
-                inFlightStreams[id] = channel
+        // Same Dekker ordering with [close] as registerSingle.
+        val accepted = synchronized(inFlightLock) {
+            if (closed.value) {
                 false
+            } else {
+                inFlightStreams[id] = channel
+                true
             }
         }
-        if (alreadyClosed) throw LdapEndOfStreamException("Connection closed")
+        if (!accepted) throw LdapEndOfStreamException("Connection closed")
     }
 
     private fun deregisterStream(id: Int) =
