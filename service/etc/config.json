@@ -1,0 +1,19 @@
+{
+  "host": "0.0.0.0",
+  "port": 3890,
+  "ldapsPort": 0,
+  "database": "var/kldap.db",
+  "directory": {
+    "suffix": "dc=example,dc=org",
+    "admins": [
+      {
+        "dn": "cn=sync,dc=example,dc=org",
+        "password": "change-me"
+      }
+    ]
+  },
+  "access": {
+    "allowAnonymousRead": false,
+    "hiddenAttributes": ["userPassword"]
+  }
+}
