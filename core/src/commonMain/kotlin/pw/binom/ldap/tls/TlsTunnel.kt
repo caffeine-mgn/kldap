@@ -29,9 +29,15 @@ import pw.binom.tls.socket.SSLSession
  *    a plain data round takes the opposite direction;
  *  - every feed round drains app data first, then net records, under one session
  *    lock, and emits outside the lock so a slow socket never deadlocks the session;
- *  - a zero-length `writeNet` probe re-drives the engine when netIn still holds
- *    bytes that produced nothing on the last pass (JVM `tryUnwrap` stops at
- *    BUFFER_UNDERFLOW and needs another look after the rest of a record arrives);
+ *  - the zero-length `writeNet` probe passes [netProbe], never an empty array: on the
+ *    JVM such a call still re-drives `tryUnwrap` over the bytes the engine already
+ *    holds (SSLEngine stops at BUFFER_UNDERFLOW and sometimes needs one more look),
+ *    while on native it reaches `BIO_write(readBio, src.refTo(0), 0)` and `refTo` on a
+ *    zero-size array throws before OpenSSL is consulted. One scratch byte keeps the
+ *    probe legal on both targets and a no-op for OpenSSL, which advances on real data;
+ *  - every session call happens under [sessionLock] and behind [requireOpenLocked]; the
+ *    session is freed by the pumps as they unwind after [LdapTlsTunnel.close], never by
+ *    `close` itself, so a native `SSL_free` can never race an `SSL_read` — see [close];
  *  - when the engine reports WANT_READ mid-write, the writer waits on [progress],
  *    which the reader signals after every parse round — without it the two pumps
  *    spin against each other; when it reports "consumed 0, no want-read" the writer
@@ -68,17 +74,82 @@ public class LdapTlsTunnel private constructor(
     /** Bytes accepted from the socket but not yet consumed by the session (full netIn). */
     private var carry: ByteArray? = null
 
+    /**
+     * Scratch buffer for the zero-length [SSLSession.writeNet] probe. Deliberately
+     * non-empty: the native actual does `src.refTo(offset)`, and `refTo(0)` on a
+     * zero-size array throws before OpenSSL is ever reached.
+     */
+    private val netProbe = ByteArray(1)
+
+    /** Read and written only under [sessionLock]. See [releaseSessionOnce]. */
+    private var sessionReleased = false
+
     init {
         scope.launch { pumpRead() }
         scope.launch { pumpWrite() }
     }
 
+    /**
+     * Stops the pumps; the session itself is released by them, not here.
+     *
+     * ⚠️ [session] is deliberately NOT closed in this method. On Kotlin/Native it owns a
+     * real `SSL*` that the pumps dereference inside `SSL_read`/`SSL_write`, and
+     * `scope.cancel()` is only a request: a pump may be mid-call exactly when `close`
+     * returns, so closing here frees memory another thread is using (and a second
+     * `close` would free it twice). Waiting for the pumps is not an option either —
+     * `close` is not a suspend function, and `runBlocking` on [sessionLock] deadlocks
+     * when the caller's dispatcher has a single thread.
+     *
+     * So each pump calls [releaseSessionOnce] as it unwinds, and that is where the
+     * session actually goes. Both pumps do unwind on cancellation: every suspension
+     * point they use (ktor channel reads and writes, `Mutex`, `progress.receive`) is
+     * cancellable. Between `close` and that moment the session is alive — a delay, not
+     * a leak.
+     */
     override fun close() {
         scope.cancel()
-        runCatching { session.close() }
         runCatching { appIn.close() }
         runCatching { appOut.close() }
         progress.close()
+    }
+
+    /**
+     * Frees [session], whichever pump reaches it first after cancellation.
+     *
+     * Every session call in this class is made under [sessionLock], so taking that lock
+     * here is what makes this safe: whoever gets it, no pump is inside
+     * `SSL_read`/`SSL_write`. The flag — checked by [requireOpenLocked] in the same
+     * critical section — makes it the only execution, and on native `session.close()`
+     * is `SSL_free`, so neither half is optional.
+     *
+     * If the lock is held, the holder is another pump inside a session call; that pump
+     * is unwinding too (both are cancelled) and releases the session in its own
+     * `finally`, so this one simply steps aside.
+     *
+     * ⚠️ Deliberately not a suspend function and not `withLock`: in the `finally` of a
+     * cancelled coroutine a suspending acquisition throws `CancellationException` before
+     * the lock is granted, so the release would be skipped by *both* pumps and the
+     * native `SSL*` would leak. `tryLock` cannot be cancelled.
+     */
+    private fun releaseSessionOnce() {
+        if (!sessionLock.tryLock()) return
+        try {
+            if (sessionReleased) return
+            sessionReleased = true
+            runCatching { session.close() }
+        } finally {
+            sessionLock.unlock()
+        }
+    }
+
+    /**
+     * Guards every session call made under [sessionLock].
+     *
+     * Throws instead of dereferencing a session the other pump has already freed; the
+     * pumps swallow it and unwind, which is exactly the shutdown path.
+     */
+    private fun requireOpenLocked() {
+        if (sessionReleased) throw LdapTlsException("TLS tunnel is closed")
     }
 
     /**
@@ -93,7 +164,8 @@ public class LdapTlsTunnel private constructor(
                 var net: ByteArray? = null
                 var app: ByteArray? = null
                 sessionLock.withLock {
-                    session.writeNet(EMPTY, 0, 0)
+                    requireOpenLocked()
+                    session.writeNet(netProbe, 0, 0)
                     net = drainNetLocked()
                     app = drainAppLocked()
                 }
@@ -118,6 +190,7 @@ public class LdapTlsTunnel private constructor(
             // fall through to fail()
         } finally {
             fail()
+            releaseSessionOnce()
         }
     }
 
@@ -134,6 +207,7 @@ public class LdapTlsTunnel private constructor(
         var net: ByteArray? = null
         var app: ByteArray? = null
         sessionLock.withLock {
+            requireOpenLocked()
             while (offset < length) {
                 val consumed = session.writeNet(src, offset, length - offset)
                 if (consumed <= 0) break
@@ -163,6 +237,7 @@ public class LdapTlsTunnel private constructor(
                     var wantRead = false
                     var consumed: Int
                     sessionLock.withLock {
+                        requireOpenLocked()
                         // Deliver anything the session already owes the peer first.
                         net = drainNetLocked()
                         val status = session.writeApp(plain, offset, n - offset)
@@ -199,6 +274,7 @@ public class LdapTlsTunnel private constructor(
             // fall through to fail()
         } finally {
             fail()
+            releaseSessionOnce()
         }
     }
 
@@ -276,7 +352,6 @@ public class LdapTlsTunnel private constructor(
     public companion object {
         private const val NET_BUF_SIZE = 16 * 1024
         private const val MAX_STALL_ROUNDS = 64
-        private val EMPTY = ByteArray(0)
 
         /** Client tunnel: verifies the peer certificate against [serverName] (SNI included). */
         public fun client(
