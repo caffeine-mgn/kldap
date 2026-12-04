@@ -56,7 +56,7 @@ public data class ServiceConfig(
     }
 }
 
-/** PEM/​DER paths of the server certificate chain and its PKCS#8 private key. */
+/** Paths of the DER-encoded certificate chain and its PKCS#8 private key. */
 @Serializable
 public data class TlsConfig(
     /** Leaf-first certificate chain, DER. `openssl x509 -in cert.pem -outform der -out cert.der`. */
