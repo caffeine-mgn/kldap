@@ -282,8 +282,10 @@ concurrency defects were fixed beneath it: a session use-after-free on native (t
 read `sessionReleased` outside the lock) and reordered/aborted egress on every platform —
 see *TLS verification* above. Evidence: `TlsTransportTest` 30/30 green iterations on the
 patched tree against 5/30 failures on `9a7426d`, where the peer never answers at all;
-`./gradlew check` (JVM + linuxX64 tests + ktlint) and `detekt` green. Native targets compile,
-but no native TLS tests execute here — there is no OpenSSL toolchain in this environment.
+`./gradlew check` (JVM + linuxX64 tests + ktlint) and `detekt` green. `TlsTransportTest` lives in
+`commonTest`, so the native handshake does run here (linuxX64, OpenSSL through the `pw.binom.tls`
+cinterop klib) — the claim that it did not was wrong. What is still *not* covered is a third-party
+peer: every TLS test here talks to our own code on the other end.
 
 The listener rebind fix carries its own evidence: `serverCloseReleasesPort` only restarts a
 server that never accepted a connection, so no `TIME_WAIT` ever lands on the port and it passes
