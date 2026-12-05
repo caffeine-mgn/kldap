@@ -64,5 +64,20 @@ mavenPublishing {
                 url.set("http://www.apache.org/licenses/LICENSE-2.0.txt")
             }
         }
+        developers {
+            developer {
+                id.set("caffeine-mgn")
+                name.set("Subochev Alexey")
+                email.set("caffeine.mgn@gmail.com")
+                url.set("https://github.com/caffeine-mgn")
+                organization.set("Binom")
+                organizationUrl.set("https://binom.pw")
+            }
+        }
+        scm {
+            connection.set("scm:git:https://github.com/caffeine-mgn/kldap.git")
+            developerConnection.set("scm:git:ssh://git@github.com/caffeine-mgn/kldap.git")
+            url.set("https://github.com/caffeine-mgn/kldap")
+        }
     }
 }

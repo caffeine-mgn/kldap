@@ -74,6 +74,11 @@ never published: its CI run died on the listener-rebind test fixed below (`79 te
   so the detection strategies log what they actually tried.
 
 ### Fixed
+- The first publish attempt died in Central's validation instead of publishing: the POMs carried
+  a name, description, URL and license but no `<developers>` and no `<scm>`, and every one of the
+  twelve publications was rejected for it (`Publication pkg:maven/pw.binom.ldap/kldap-core@0.1.1:
+  SCM URL is not defined, Developers information is missing`). Both modules now declare them, and
+  the `checkPomFile*` tasks validate the same requirement at build time rather than on the server.
 - `LdapConnection.send`/`sendAndStream` could await a response that would never arrive: the
   message was published into the in-flight registry without consulting `closed`, so a
   request that registered just after `close()` was invisible to the sweep that fails pending
