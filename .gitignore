@@ -8,3 +8,7 @@ build/
 local.properties
 out/
 .cortexkit/
+# scratch: CI/central watchers and probe logs
+*_watch.log
+ci_watch*.log
+watch_*.sh
