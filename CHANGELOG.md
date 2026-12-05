@@ -49,6 +49,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - TLS for both directions: StartTLS extended operation (RFC 4511 §4.14) and LDAPS
   on the client, `LdapServerTls`/`ldaps` on the server, with `requireTlsForSimpleBind`
   enforcing RFC 4513 §6.4.1.
+- `OpenLdapTlsIntegrationTest`: this client's tunnel against a third-party server — real
+  slapd 2.6 (Bitnami image, TLS enabled) over LDAPS and StartTLS, six cases: trusted CA,
+  unknown CA, wrong `serverName`. Previously every TLS test talked to code from this
+  repository, and the real-server suites drove `ldapsearch` rather than `ldapConnect`. The
+  trust anchors are read out of the running container, so the client is pinned to the
+  authority slapd's certificate actually chains to.
 
 ### Changed
 - Integration suites are selected by the JUnit tag `@Tag("integration")` and run via
@@ -77,3 +83,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   native). The JDK supplies this option by default for its own sockets, so the gap was only
   visible on the native targets; `LdapServerTest.serverCloseReleasesPortAfterServingAConnection`
   covers exactly that scenario.
+- A TLS failure reached the caller as `EOFException: Not enough data available`. The tunnel's
+  read pump swallowed every non-cancellation `Throwable` and `fail()` then closed the plaintext
+  channel, so the LDAP reader hit end-of-stream and ktor raised EOF: a rejected certificate was
+  indistinguishable from a dropped connection. Each pump now records its first failure, and while
+  one is pending the public `input` keeps `isClosedForRead == false`, so reads route into
+  `awaitContent` and raise `LdapTlsException` with the engine error as `cause`. `appIn` is still
+  closed *cleanly* on purpose — `close(cause)` would discard plaintext already unwrapped, and a
+  reply that arrived just before the failure would vanish.
