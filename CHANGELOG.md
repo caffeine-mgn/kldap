@@ -82,7 +82,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   itself, and the rebind dies (`BindException` on the JVM, `AddressAlreadyInUseException` on
   native). The JDK supplies this option by default for its own sockets, so the gap was only
   visible on the native targets; `LdapServerTest.serverCloseReleasesPortAfterServingAConnection`
-  covers exactly that scenario.
+  covers exactly that scenario. The option makes the rebind possible, not immediate: the kernel
+  finishes releasing the old socket asynchronously, so the test rebinds within a bounded grace
+  period rather than the instant `close()` returns.
 - A TLS failure reached the caller as `EOFException: Not enough data available`. The tunnel's
   read pump swallowed every non-cancellation `Throwable` and `fail()` then closed the plaintext
   channel, so the LDAP reader hit end-of-stream and ktor raised EOF: a rejected certificate was

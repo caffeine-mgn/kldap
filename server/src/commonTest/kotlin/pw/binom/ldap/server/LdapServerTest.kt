@@ -9,6 +9,7 @@ import io.ktor.network.sockets.openWriteChannel
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.ByteWriteChannel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import pw.binom.ldap.domain.control.PagedResults
@@ -421,7 +422,7 @@ class LdapServerTest {
         first.close()
         runCatching { wire.close() }
 
-        val second = LdapServer.start(directory(), LdapServerConfig(host = "127.0.0.1", port = port))
+        val second = startOnPortRetrying(port)
         try {
             val reborn = connect(second.port)
             reborn.send(LdapMessage(1, LdapProtocolOp.BindRequest(3, "", Authentication.Simple(""))))
@@ -430,6 +431,20 @@ class LdapServerTest {
         } finally {
             second.close()
         }
+    }
+
+    /** Restart on [port], giving the kernel a bounded grace period to finish releasing it. */
+    private suspend fun startOnPortRetrying(port: Int): LdapServer {
+        var last: Throwable? = null
+        repeat(50) {
+            try {
+                return LdapServer.start(directory(), LdapServerConfig(host = "127.0.0.1", port = port))
+            } catch (t: Throwable) {
+                last = t
+                delay(20)
+            }
+        }
+        throw last ?: IllegalStateException("cannot rebind port $port")
     }
 
     // ---- helpers ----

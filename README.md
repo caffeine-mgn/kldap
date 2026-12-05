@@ -289,7 +289,14 @@ with repetitions rather than once.
 connection, so no `TIME_WAIT` lands on the port and it passes without `SO_REUSEADDR` too.
 `serverCloseReleasesPortAfterServingAConnection` closes an accepted connection and rebinds:
 that one fails on the pre-fix tree on linuxX64 with `AddressAlreadyInUseException` and
-passes with the option set.
+passes with the option set. Measured on this kernel with raw sockets: without the option an
+active server close puts a `TIME_WAIT` on the listener's port and the rebind fails *every* time,
+whether or not the accepted socket carried the option — so the flag is necessary, and it is
+inherited by accepted sockets precisely so that the `TIME_WAIT` it leaves is a bindable one.
+What the flag does *not* buy is immediacy: the kernel releases the old socket asynchronously,
+and a bind issued inside that window still sees `TIME_WAIT` or `FIN_WAIT2` (about 2 runs in 25 on
+the JVM target). The test therefore retries the rebind within a bound and asserts the port
+becomes available, which is the property a restarting server actually depends on.
 
 **Bitnami OpenLDAP container, the quirks that cost time.** `LDAP_ENABLE_TLS=yes` plus
 `LDAP_TLS_*` makes the image add `ldaps://:1636/`, so 1636 must be exposed alongside 1389 —
