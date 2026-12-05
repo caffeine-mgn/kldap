@@ -72,5 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it (`closed` is set before `close()` takes that lock) — either the request registers and
   gets failed, or it sees `closed` and throws `LdapEndOfStreamException`.
 - `LdapServer.start` binds its listener with `SO_REUSEADDR`. Without it a server that
-  restarts on the same port loses to the `TIME_WAIT` left by the previous run's accepted
-  connections and dies with `BindException`.
+  restarts on the same port loses to the `TIME_WAIT` left by an accepted connection it closed
+  itself, and the rebind dies (`BindException` on the JVM, `AddressAlreadyInUseException` on
+  native). The JDK supplies this option by default for its own sockets, so the gap was only
+  visible on the native targets; `LdapServerTest.serverCloseReleasesPortAfterServingAConnection`
+  covers exactly that scenario.

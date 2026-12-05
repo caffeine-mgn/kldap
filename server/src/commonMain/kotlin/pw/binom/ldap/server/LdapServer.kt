@@ -110,11 +110,11 @@ public class LdapServer private constructor(
             // caller's scope never completes. The server owns it and closes it in close().
             val selector = SelectorManager(Dispatchers.Default)
             try {
-                // SO_REUSEADDR on the listener: a server that was just closed leaves its
-                // accepted connections in TIME_WAIT, and without this flag an immediate
-                // rebind of the same port fails with BindException. Standard practice for
-                // any listener that is expected to restart (see LdapServerTest
-                // .serverCloseReleasesPort).
+                // SO_REUSEADDR on the listener: a connection the server accepted and then
+                // closed itself leaves a TIME_WAIT whose local port is this listener's port,
+                // and an immediate rebind of that port then fails. The JDK sets the option on
+                // its own sockets by default, so the native targets are the ones that need it
+                // stated (see LdapServerTest.serverCloseReleasesPortAfterServingAConnection).
                 val socket = aSocket(selector)
                     .tcp()
                     .bind(InetSocketAddress(config.host, config.port)) {

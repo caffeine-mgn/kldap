@@ -402,6 +402,36 @@ class LdapServerTest {
         }
     }
 
+    /**
+     * The rebind that actually needs SO_REUSEADDR: a server which served a connection and then
+     * closed it actively leaves that connection in TIME_WAIT **with the listener's local port**,
+     * and a restart on the same port then loses to it. Closing a server that accepted nobody (the
+     * case above) creates no TIME_WAIT at all, so it stays green without the option and proves
+     * nothing about it.
+     */
+    @Test
+    fun serverCloseReleasesPortAfterServingAConnection() = runBlocking(Dispatchers.Default) {
+        val first = LdapServer.start(directory())
+        val port = first.port
+        val wire = connect(port)
+        wire.send(LdapMessage(1, LdapProtocolOp.BindRequest(3, "", Authentication.Simple(""))))
+        assertEquals(ResultCode.SUCCESS, wire.recv().op.resultCode())
+        // close() while the session socket is still open: the server performs the active close,
+        // which is what puts TIME_WAIT on `port`.
+        first.close()
+        runCatching { wire.close() }
+
+        val second = LdapServer.start(directory(), LdapServerConfig(host = "127.0.0.1", port = port))
+        try {
+            val reborn = connect(second.port)
+            reborn.send(LdapMessage(1, LdapProtocolOp.BindRequest(3, "", Authentication.Simple(""))))
+            assertEquals(ResultCode.SUCCESS, reborn.recv().op.resultCode())
+            reborn.close()
+        } finally {
+            second.close()
+        }
+    }
+
     // ---- helpers ----
 
     private fun LdapProtocolOp.resultCode(): ResultCode = when (this) {

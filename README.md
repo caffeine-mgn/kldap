@@ -186,7 +186,8 @@ either gets its reply or fails, it cannot hang.
 ## Build
 
 ```bash
-./gradlew check            # jvm + linuxX64 tests, ktlint, detekt
+./gradlew check            # jvm + linuxX64 tests + ktlint
+./gradlew detekt           # static analysis (not wired into `check`)
 ./gradlew dokkaGenerateHtml # API docs
 ```
 
@@ -281,8 +282,14 @@ concurrency defects were fixed beneath it: a session use-after-free on native (t
 read `sessionReleased` outside the lock) and reordered/aborted egress on every platform —
 see *TLS verification* above. Evidence: `TlsTransportTest` 30/30 green iterations on the
 patched tree against 5/30 failures on `9a7426d`, where the peer never answers at all;
-`./gradlew check` (JVM + linuxX64 + ktlint + detekt) green. Native targets compile, but no
-native TLS tests execute here — there is no OpenSSL toolchain in this environment.
+`./gradlew check` (JVM + linuxX64 tests + ktlint) and `detekt` green. Native targets compile,
+but no native TLS tests execute here — there is no OpenSSL toolchain in this environment.
+
+The listener rebind fix carries its own evidence: `serverCloseReleasesPort` only restarts a
+server that never accepted a connection, so no `TIME_WAIT` ever lands on the port and it passes
+without `SO_REUSEADDR` too. `serverCloseReleasesPortAfterServingAConnection` closes a connection
+the server accepted and then rebinds, which fails on the pre-task tree on linuxX64
+(`AddressAlreadyInUseException`) and passes with the option set.
 
 ## License
 
