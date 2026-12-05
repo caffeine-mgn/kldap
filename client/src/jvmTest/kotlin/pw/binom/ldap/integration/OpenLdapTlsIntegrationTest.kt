@@ -3,6 +3,7 @@ package pw.binom.ldap.integration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import pw.binom.ldap.client.LdapClient
@@ -52,8 +53,10 @@ class OpenLdapTlsIntegrationTest {
 
     /**
      * TLS-enabled slapd, shared by the whole suite: startup costs ~20 s and every case here
-     * talks to the same server — only the *client's* trust settings change. Ryuk reaps the
-     * container when the test JVM exits.
+     * talks to the same server — only the *client's* trust settings change. Stopped by
+     * [stopServer], not by Ryuk alone: the reaper releases a container only once its session
+     * times out, so the port should be free the moment the suite ends. Ryuk stays as the
+     * backstop for a JVM killed mid-run.
      */
     private val ldap: OpenLdapContainer get() = container
 
@@ -256,8 +259,19 @@ class OpenLdapTlsIntegrationTest {
                 "TLSHandshake",
             )
 
-        val container: OpenLdapContainer by lazy {
-            OpenLdapContainer().apply { withTls() }.also { it.start() }
+        /**
+         * The delegate is named so [stopServer] can ask whether it was ever initialized: forcing
+         * the lazy just to stop it would start a container in order to destroy it.
+         */
+        private val containerLazy =
+            lazy { OpenLdapContainer().apply { withTls() }.also { it.start() } }
+
+        val container: OpenLdapContainer by containerLazy
+
+        @AfterAll
+        @JvmStatic
+        fun stopServer() {
+            if (containerLazy.isInitialized()) containerLazy.value.stop()
         }
     }
 }

@@ -206,13 +206,13 @@ each invocation:
 
 ```properties
 docker.host=unix:///run/podman/podman.sock
-ryuk.disabled=true
 ```
 
-Ryuk, the resource reaper Testcontainers normally starts, is disabled: it needs the
-Docker API to watch a session, and over the Podman socket it does not attach — the
-suites stop the containers they started. Per-run equivalents are `DOCKER_HOST` and
-`TESTCONTAINERS_RYUK_DISABLED`, still honoured if set.
+That single key is all it takes: Testcontainers 2.x resolves the host through
+`EnvironmentAndSystemPropertyClientProviderStrategy`, and there is **no** `ryuk.disabled`
+property any more — the resource reaper is silenced only by the `TESTCONTAINERS_RYUK_DISABLED`
+environment variable. It starts and reaps over the Podman socket normally, so it stays on here
+and cleans up what a crashed run would otherwise leave behind.
 
 Suites join the integration goal through the JUnit tag `@Tag("integration")`.
 
