@@ -200,14 +200,19 @@ excludes them, so a plain build never waits on Docker:
 ./gradlew integrationTest  # only the integration suites — Docker/Podman required
 ```
 
-With Podman instead of a Docker daemon, point Testcontainers at its socket and
-turn the resource-reaper off:
+With Podman instead of a Docker daemon the socket is configured **once** in
+`~/.testcontainers.properties`, so no environment variable has to be remembered at
+each invocation:
 
-```bash
-DOCKER_HOST=unix:///run/podman/podman.sock \
-  TESTCONTAINERS_RYUK_DISABLED=true \
-  ./gradlew integrationTest
+```properties
+docker.host=unix:///run/podman/podman.sock
+ryuk.disabled=true
 ```
+
+Ryuk, the resource reaper Testcontainers normally starts, is disabled: it needs the
+Docker API to watch a session, and over the Podman socket it does not attach — the
+suites stop the containers they started. Per-run equivalents are `DOCKER_HOST` and
+`TESTCONTAINERS_RYUK_DISABLED`, still honoured if set.
 
 Suites join the integration goal through the JUnit tag `@Tag("integration")`.
 
@@ -238,14 +243,15 @@ properties are load-bearing, and the code comments say why:
   unwrapped. A rejected certificate or a wrong `serverName` therefore names its reason
   instead of looking like a dropped connection.
 
-Coverage today: wire-level LDAPS/StartTLS round-trips and full client-stack E2E against
-the embedded server (`TlsTransportTest`, `TlsE2eTest`) run in `./gradlew check` on the
+Coverage: wire-level LDAPS/StartTLS round-trips and full client-stack E2E against the
+embedded server (`TlsTransportTest`, `TlsE2eTest`) run in `./gradlew check` on the
 JVM **and on linuxX64** (`TlsTransportTest` is a `commonTest` suite, so the native
 OpenSSL path executes too); the tunnel is compiled for every native target. Against a
-**real** OpenLDAP the TLS path is exercised only through `ldapsearch` (the RFC 4533 sync
-suites). A manual run of this client against real slapd 2.6.10 over LDAPS and StartTLS
-succeeded (bind + search, CA trust and hostname verification on), but it is not a
-committed test — see the open tasks below.
+**real third-party peer** — slapd 2.6 from the Bitnami image, a server this repository
+does not write — LDAPS and StartTLS are covered in the `integrationTest` goal by
+`OpenLdapTlsIntegrationTest`, including the negative cases (unknown CA, wrong
+`serverName`) that must be refused *as TLS failures*. Still not covered: client
+certificates (mTLS) and CRL/OCSP — that slapd is configured to ask for neither.
 
 ## Repository layout
 
@@ -260,55 +266,41 @@ pw/binom/ldap/
 └── exception/  ← LdapException hierarchy
 ```
 
-## Tasks: RFC 4533 Content Synchronization (syncrepl source)
+## Verification notes
 
-Goal: make `kldap-server` a usable **RFC 4533 content-sync source** (so tools like
-`kanidm-ldap-sync` / `slurp` can consume it) and `kldap-client` an RFC 4533 consumer.
-Each item is closed only when its named test is green.
+**TLS concurrency.** The tunnel (`core/…/tls/LdapTlsTunnel.kt`) drives `pw.binom.tls`
+0.1.0 (`SSLContext.client/server`, `SSLSession` with `writeApp`/`readApp`/`writeNet`/
+`readNet`, StartTLS per RFC 4511 §4.14). Two defects were fixed beneath it: a session
+use-after-free on native (the guards read `sessionReleased` outside the lock) and
+reordered/aborted egress on every platform — see *TLS verification* above. Evidence:
+`TlsTransportTest` 30/30 green iterations on the patched tree against 5/30 on the pre-task
+one, where the peer never answers at all. `TlsTransportTest` lives in `commonTest`, so the
+native handshake executes here on linuxX64 (OpenSSL through the `pw.binom.tls` cinterop
+klib).
 
-- [x] 1. `LdapUuid` in `kldap-core`: 16-byte value type, canonical parse/format, v4 generation — unit tests incl. round-trips and bad-length rejection.
-- [x] 2. `ResultCode.ESYNC_REFRESH_REQUIRED(4096)` + wire round-trip test (encode/decode of a SearchResultDone carrying 4096).
-- [x] 3. RFC 4533 OID constants + `SyncRequestValue` codec (mode/cookie/reload-hint, `ctx[0]` inner tags) — golden-bytes unit tests.
-- [x] 4. `SyncStateValue` codec (state ENUMERATED, 16 raw-byte entryUUID, optional cookie) — golden-bytes unit tests.
-- [x] 5. `SyncDoneValue` codec (cookie, refreshDeletes) — golden-bytes unit tests.
-- [x] 6. `SyncInfoValue` codec for IntermediateResponse: syncIdSet/newCookie/refreshDelete/refreshPresent — golden-bytes unit tests.
-- [x] 7. Server: honor `syncRequestValue` control — criticality, cookie validation, reply via `SyncDone`/4096; tests over a real socket at wire level.
-- [x] 8. `LdapEntry.uuid` (stable across modify/modifyDn) + `entryUUID`/`entryDN` operational attributes in `LdapDirectory` contract and `InMemoryDirectory`; tests incl. rename-keeps-uuid.
-- [x] 9. Operation log (LSN journal) in `InMemoryDirectory`: mutations recorded, purge by maxAge, cookie=LSN mapping; unit tests.
-- [x] 9b. Sync modes: `FULL_REFRESH` (all entries as `add`) and `DELTA` (add/modify/delete + present phase from journal); config switch; tests for both.
-- [x] 10. Root DSE advertises the four sync OIDs in `supportedControl` — test asserts presence.
-- [x] 11. Consumer: parse sync controls on client side (`SyncReplDelta` events from entry/done controls + IntermediateResponse) — wire-level tests against a scripted server.
-- [x] 12. Client API `syncSearch(base, filter, cookie, mode)` returning typed deltas + new cookie; tests against embedded `LdapServer`.
-- [x] 13. Integration (JVM, Testcontainers, `integrationTest` goal): our consumer against **real OpenLDAP with `syncprov` overlay** — proves the wire format is genuinely RFC 4533, not self-consistent.
-- [x] 14. Integration: our server as source, consumed by our client through full refresh + delta + delete + rename scenarios (incl. cookie-expiry → 4096 path).
-- [x] 15. Docs: README usage snippets for sync source/consumer + CHANGELOG entry.
-- [x] 16. Full green `./gradlew check` on touched modules with **no new** ktlint/detekt violations vs pre-task baseline; final report.
-- [x] 17. Integration: this **client** over **LDAPS and StartTLS against a real OpenLDAP** (Testcontainers, `@Tag("integration")`) — server cert + CA trust, hostname verification on, `trustAll` off. Previously the real-server suites drove `ldapsearch`, not `ldapConnect`, so the client tunnel had never met a third-party TLS peer; `OpenLdapTlsIntegrationTest` is that peer — six cases, LDAPS and StartTLS × {trusted CA, untrusted CA, wrong `serverName`}, each doing bind + add + two searches so real request/response traffic crosses the tunnel rather than the handshake alone. The negative cases assert `LdapTlsException` with a non-null `cause`, i.e. they hold the point of item 18 against a server we do not control. The trust anchors are read **out of the running container** (`cat` over `execInContainer`, PEM→DER), so the client is pinned to the authority slapd actually chains to instead of a lookalike built on the host; `withTls` provisions a throwaway two-CA PKI in `/tmp`, which is the only writable path in the image. Container notes that cost time: `LDAP_ENABLE_TLS=yes` plus `LDAP_TLS_*` makes the image add `ldaps://:1636/`, so 1636 must be exposed alongside 1389; slapd runs as uid 1001, so a `600 root:root` key it cannot read kills the container with exit 80 at "Configuring TLS"; the certificate needs a `subjectAltName` (`CN` alone is rejected by slapd and by the JDK); connect to `127.0.0.1`, not `localhost`, which resolves to `::1` inside the container while slapd listens on IPv4.
-- [x] 18. TLS failures no longer surface as a bare `java.io.EOFException`. `LdapTlsTunnel.pumpRead` used to swallow every non-cancellation `Throwable` (the `catch` around the read loop) and `fail()` closed `appOut`, so the LDAP reader hit EOF and ktor's `ByteChannel` raised `EOFException: Not enough data available` — the real cause, including a rejected certificate, never reached the caller. Now each pump records its first failure in `pumpFailure`, and the tunnel's public `input` is a facade over `appIn`: while a failure is pending it keeps `isClosedForRead == false`, so ktor's reads (`readAvailable`, `readByte`, …) route into `awaitContent`, which raises `LdapTlsException` with the original cause as a `cause`. `appIn` is still closed *cleanly* on purpose — `close(cause)` makes ktor discard plaintext already unwrapped, and a reply that arrived just before the failure would vanish. Evidence: `TlsE2eTest` now covers both refusals (untrusted chain, wrong `serverName`) and asserts `LdapTlsException` with a non-null `cause`; the pre-fix tree fails exactly at that assert with `EOFException`, the patched one passes, and 10 forced repetitions of the suite are needed because the defect is a race between the failing pump and a reader already suspended in `appIn.awaitContent` (the reason must be recorded before `fail()` starts closing the channel).
+**Rejected certificates report their reason.** Both negative paths (`TlsE2eTest` against
+our server, `OpenLdapTlsIntegrationTest` against slapd) assert `LdapTlsException` with a
+non-null `cause`; the pre-fix tree fails exactly there with `EOFException`. The defect is a
+race between the failing pump and a reader already suspended in `appIn.awaitContent` — the
+reason must be recorded before `fail()` starts closing the channel — so the suite is run
+with repetitions rather than once.
 
-### TLS task log (2026-12-04)
+**Listener rebind.** `serverCloseReleasesPort` only restarts a server that never accepted a
+connection, so no `TIME_WAIT` lands on the port and it passes without `SO_REUSEADDR` too.
+`serverCloseReleasesPortAfterServingAConnection` closes an accepted connection and rebinds:
+that one fails on the pre-fix tree on linuxX64 with `AddressAlreadyInUseException` and
+passes with the option set.
 
-The tunnel was adapted to `pw.binom.tls` 0.1.0 (`SSLContext.client/server`, `SSLSession`
-with `writeApp`/`readApp`/`writeNet`/`readNet`, StartTLS per RFC 4511 §4.14), and two
-concurrency defects were fixed beneath it: a session use-after-free on native (the guards
-read `sessionReleased` outside the lock) and reordered/aborted egress on every platform —
-see *TLS verification* above. Evidence: `TlsTransportTest` 30/30 green iterations on the
-patched tree against 5/30 failures on `9a7426d`, where the peer never answers at all;
-`./gradlew check` (JVM + linuxX64 tests + ktlint) and `detekt` green. `TlsTransportTest` lives in
-`commonTest`, so the native handshake does run here (linuxX64, OpenSSL through the `pw.binom.tls`
-cinterop klib) — the claim that it did not was wrong. What is still *not* covered is a third-party
-peer: every TLS test here talks to our own code on the other end.
-
-That gap was probed by hand against `bitnamilegacy/openldap:2.6.10` with TLS on: `ldapConnect`
-succeeded over LDAPS and over StartTLS with `trustedCaCertificates` set and hostname verification
-active, and rejected both an unknown CA and a wrong `serverName`. The same run exposed task 18 —
-both negative cases reached the caller as `EOFException`, not as a TLS error.
-
-The listener rebind fix carries its own evidence: `serverCloseReleasesPort` only restarts a
-server that never accepted a connection, so no `TIME_WAIT` ever lands on the port and it passes
-without `SO_REUSEADDR` too. `serverCloseReleasesPortAfterServingAConnection` closes a connection
-the server accepted and then rebinds, which fails on the pre-task tree on linuxX64
-(`AddressAlreadyInUseException`) and passes with the option set.
+**Bitnami OpenLDAP container, the quirks that cost time.** `LDAP_ENABLE_TLS=yes` plus
+`LDAP_TLS_*` makes the image add `ldaps://:1636/`, so 1636 must be exposed alongside 1389 —
+and with `addExposedPort`, because `withExposedPorts` *replaces* the list and silently drops
+the plaintext port. slapd runs as uid 1001, so a `600 root:root` key it cannot read kills the
+container with exit 80 at "Configuring TLS". The certificate needs a `subjectAltName`: a
+CN-only one is rejected by slapd and by the JDK alike. Clients connect to `127.0.0.1`, not
+`localhost`, which resolves to `::1` inside the container network while slapd binds IPv4. The
+PKI is minted *inside* the container in `/tmp` — the only writable path in the image, since
+`/opt/bitnami/openldap` is read-only at runtime and `podman cp` refuses a destination whose
+parent directory does not exist.
 
 ## License
 
