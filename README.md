@@ -229,6 +229,14 @@ properties are load-bearing, and the code comments say why:
   one-element buffer, never an empty array: on the JVM the call legitimately re-drives
   `tryUnwrap` over bytes the engine already holds, while on native `refTo(0)` on a
   zero-size array throws before OpenSSL is reached.
+- **Failures reach the caller as failures, not as EOF.** A pump records its first
+  failure in `pumpFailure` and the public `input` is a facade over `appIn`: while a
+  failure is pending, `isClosedForRead` stays `false`, so ktor's reads route into
+  `awaitContent` and raise `LdapTlsException` whose `cause` is the original engine error
+  (`SSLHandshakeException`, `TLSHandshakeException`, …). `appIn` itself is closed
+  *cleanly*, because `close(cause)` makes ktor discard plaintext that was already
+  unwrapped. A rejected certificate or a wrong `serverName` therefore names its reason
+  instead of looking like a dropped connection.
 
 Coverage today: wire-level LDAPS/StartTLS round-trips and full client-stack E2E against
 the embedded server (`TlsTransportTest`, `TlsE2eTest`) run in `./gradlew check` on the
@@ -276,7 +284,7 @@ Each item is closed only when its named test is green.
 - [x] 15. Docs: README usage snippets for sync source/consumer + CHANGELOG entry.
 - [x] 16. Full green `./gradlew check` on touched modules with **no new** ktlint/detekt violations vs pre-task baseline; final report.
 - [ ] 17. Integration: this **client** over **LDAPS and StartTLS against a real OpenLDAP** (Testcontainers, `@Tag("integration")`) — server cert + CA trust, hostname verification on, `trustAll` off. Today the real-server suites drive `ldapsearch`, not `ldapConnect`, so the client tunnel has never met a third-party TLS peer. Verified manually (green, see TLS task log); the test itself is what is missing. Container notes that cost time: `LDAP_ENABLE_TLS=yes` plus `LDAP_TLS_*` makes the image add `ldaps://:1636/`, so 1636 must be exposed alongside 1389; slapd runs as uid 1001, so a `600 root:root` key it cannot read kills the container with exit 80 at "Configuring TLS"; the certificate needs a `subjectAltName` (`CN` alone is rejected by slapd and by the JDK); connect to `127.0.0.1`, not `localhost`, which resolves to `::1` inside the container while slapd listens on IPv4.
-- [ ] 18. TLS failures surface as `java.io.EOFException: Not enough data available` instead of `LdapTlsException`. `LdapTlsTunnel.pumpRead` swallows every non-cancellation `Throwable` (the `catch` around the read loop) and `fail()` then closes `appOut`, so the LDAP reader hits EOF and ktor's `ByteChannel` raises the EOF — the real cause, including a rejected certificate, never reaches the caller. Fix in *this* repo, not in `pw.binom.tls`: capture the failure in the pumps and rethrow it from the public surface (`input` reads and `ldapConnect`) as `LdapTlsException` with the original cause. Until then a production certificate error looks like a dropped connection.
+- [x] 18. TLS failures no longer surface as a bare `java.io.EOFException`. `LdapTlsTunnel.pumpRead` used to swallow every non-cancellation `Throwable` (the `catch` around the read loop) and `fail()` closed `appOut`, so the LDAP reader hit EOF and ktor's `ByteChannel` raised `EOFException: Not enough data available` — the real cause, including a rejected certificate, never reached the caller. Now each pump records its first failure in `pumpFailure`, and the tunnel's public `input` is a facade over `appIn`: while a failure is pending it keeps `isClosedForRead == false`, so ktor's reads (`readAvailable`, `readByte`, …) route into `awaitContent`, which raises `LdapTlsException` with the original cause as a `cause`. `appIn` is still closed *cleanly* on purpose — `close(cause)` makes ktor discard plaintext already unwrapped, and a reply that arrived just before the failure would vanish. Evidence: `TlsE2eTest` now covers both refusals (untrusted chain, wrong `serverName`) and asserts `LdapTlsException` with a non-null `cause`; the pre-fix tree fails exactly at that assert with `EOFException`, the patched one passes, and 10 forced repetitions of the suite are needed because the defect is a race between the failing pump and a reader already suspended in `appIn.awaitContent` (the reason must be recorded before `fail()` starts closing the channel).
 
 ### TLS task log (2026-12-04)
 

@@ -172,6 +172,71 @@ class TlsE2eTest {
         }
     }
 
+    /**
+     * Defect №18: a rejected certificate used to reach the caller as
+     * `EOFException: Not enough data available` — indistinguishable from a dropped
+     * connection. Both TLS refusals must now name the reason, with the original cause.
+     */
+    @Test
+    fun untrustedCertificateIsReportedAsTlsFailure(): Unit = runBlocking(Dispatchers.Default) {
+        val tls = LdapServerTls(listOf(TEST_CERT_DER), TEST_KEY_DER)
+        val server = LdapServer.start(directory(), serverConfig(tls, ldaps = true))
+        try {
+            val config = clientConfig(server.port, ssl = true).apply {
+                trustAll = false
+                // TEST_CERT_DER is self-signed and is NOT pinned as an anchor, so chain
+                // validation must reject it.
+                trustedCaCertificates = emptyList()
+            }
+            val client = withTimeout(TIMEOUT_MS) { LdapClient.connect(config) }
+            try {
+                val failure = assertFailsWith<LdapTlsException> {
+                    runBlocking {
+                        withTimeout(TIMEOUT_MS) {
+                            client.bind("uid=bob,dc=example,dc=org", Authentication.Simple("secret"))
+                        }
+                    }
+                }
+                assertNotNull(failure.cause, "the original TLS error must be preserved")
+            } finally {
+                client.close()
+            }
+        } finally {
+            server.close()
+        }
+    }
+
+    /** Same contract for hostname verification: wrong name is a TLS failure, not an EOF. */
+    @Test
+    fun wrongServerNameIsReportedAsTlsFailure(): Unit = runBlocking(Dispatchers.Default) {
+        val tls = LdapServerTls(listOf(TEST_CERT_DER), TEST_KEY_DER)
+        val server = LdapServer.start(directory(), serverConfig(tls, ldaps = true))
+        try {
+            val config = clientConfig(server.port, ssl = true).apply {
+                // trustAll would disable hostname verification too, so pin the certificate
+                // as the anchor instead: the chain validates, the name does not match.
+                trustAll = false
+                trustedCaCertificates = listOf(TEST_CERT_DER)
+                serverName = "not-the-test-name"
+            }
+            val client = withTimeout(TIMEOUT_MS) { LdapClient.connect(config) }
+            try {
+                val failure = assertFailsWith<LdapTlsException> {
+                    runBlocking {
+                        withTimeout(TIMEOUT_MS) {
+                            client.bind("uid=bob,dc=example,dc=org", Authentication.Simple("secret"))
+                        }
+                    }
+                }
+                assertNotNull(failure.cause, "the original TLS error must be preserved")
+            } finally {
+                client.close()
+            }
+        } finally {
+            server.close()
+        }
+    }
+
     private companion object {
         const val TIMEOUT_MS = 20_000L
 

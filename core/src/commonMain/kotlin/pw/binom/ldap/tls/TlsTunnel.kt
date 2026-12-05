@@ -6,6 +6,8 @@ import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.close
 import io.ktor.utils.io.readAvailable
 import io.ktor.utils.io.writeFully
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -69,8 +71,66 @@ public class LdapTlsTunnel private constructor(
     private val appIn = ByteChannel(autoFlush = true)
     private val appOut = ByteChannel(autoFlush = true)
 
-    /** Decrypted application bytes from the peer. */
-    public val input: ByteReadChannel get() = appIn
+    /**
+     * First failure any pump ran into, or null while all of them are healthy.
+     *
+     * A [CompletableDeferred] is used on purpose: it is filled from whichever pump dies
+     * first and read from the reader coroutine, without a lock and without a second
+     * writer overwriting the reason.
+     */
+    private val pumpFailure = CompletableDeferred<Throwable>()
+
+    private fun recordPumpFailure(t: Throwable) {
+        pumpFailure.complete(t)
+    }
+
+    private fun pumpFailureOrNull(): Throwable? =
+        pumpFailure.takeIf { it.isCompleted }?.getCompleted()
+
+    /**
+     * Public read surface of the tunnel: [appIn] plus the captured [pumpFailure].
+     *
+     * The pumps close [appIn] *cleanly*. That is not an oversight: `close(cause)` makes
+     * ktor discard bytes the session had already unwrapped, so a reply that arrived a
+     * moment before the failure would vanish. An anonymous EOF is the other half of the
+     * same bug — `EOFException: Not enough data available` is what a rejected certificate
+     * looked like to the caller. Hence the split:
+     *  - [appIn] keeps clean-close semantics and delivers whatever it holds;
+     *  - this facade reports the real reason wherever a plain read would have said EOF.
+     *
+     * It works because ktor's extension reads (`readAvailable`, `readByte`, …) consult
+     * [isClosedForRead] first and only then wait in [awaitContent]: keeping the channel
+     * "open" while a failure is pending routes those reads through [awaitContent], which
+     * raises [LdapTlsException] with the original cause.
+     */
+    private inner class TunnelInput : ByteReadChannel by appIn {
+        override val isClosedForRead: Boolean
+            get() = !pumpFailure.isCompleted && appIn.isClosedForRead
+
+        override suspend fun awaitContent(min: Int): Boolean {
+            pumpFailureOrNull()?.let { throw tlsFailure(it) }
+            val ready = try {
+                appIn.awaitContent(min)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                // A bare EOF from the delegate means the pumps tore the tunnel down.
+                // The captured cause — an SSLHandshakeException, say — must win.
+                throw pumpFailureOrNull()?.let { tlsFailure(it) } ?: t
+            }
+            if (!ready) pumpFailureOrNull()?.let { throw tlsFailure(it) }
+            return ready
+        }
+
+        override val closedCause: Throwable?
+            get() = pumpFailureOrNull() ?: appIn.closedCause
+    }
+
+    private fun tlsFailure(cause: Throwable): Throwable =
+        if (cause is LdapTlsException) cause else LdapTlsException("TLS tunnel failed: ${cause.message}", cause)
+
+    /** Decrypted application bytes from the peer; a TLS failure surfaces from here. */
+    public val input: ByteReadChannel = TunnelInput()
 
     /** Plaintext bytes to encrypt and send to the peer. */
     public val output: ByteWriteChannel get() = appOut
@@ -117,6 +177,7 @@ public class LdapTlsTunnel private constructor(
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
             // The socket died mid-emit: no further byte can reach the peer.
+            recordPumpFailure(t)
         } finally {
             // The only place appIn is closed on the failure path. `for (item in egress)`
             // first drains what the session had already produced — closing a channel does
@@ -226,6 +287,7 @@ public class LdapTlsTunnel private constructor(
             }
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
+            recordPumpFailure(t)
         } finally {
             fail()
             releaseSessionOnce()
@@ -308,8 +370,13 @@ public class LdapTlsTunnel private constructor(
                     }
                 }
             }
-        } catch (_: Throwable) {
-            // fall through to fail()
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            // The catch is broad on purpose: an engine failure here (bad record, closed
+            // engine, freed session) must not die silently in this coroutine — it is
+            // reported through pumpFailure, and the read side turns it into
+            // LdapTlsException for the caller.
+            recordPumpFailure(t)
         } finally {
             fail()
             releaseSessionOnce()
