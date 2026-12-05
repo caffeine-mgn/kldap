@@ -6,7 +6,7 @@ kotlinx-atomicfu = "0.33.0"
 kotlinx-coroutines = "1.11.0"
 kotlinx-serialization = "1.9.0"
 sqlite-jdbc = "3.51.3.0"
-tls = "0.1.0"
+tls = "0.1.1"
 dokka = "2.2.0"
 detekt = "2.0.0-alpha.6"
 ktlint = "14.2.0"
@@ -26,6 +26,9 @@ kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-c
 ktor-io = { module = "io.ktor:ktor-io", version.ref = "ktor" }
 ktor-network = { module = "io.ktor:ktor-network", version.ref = "ktor" }
 binom-tls = { module = "pw.binom:tls", version.ref = "tls" }
+# 0.1.1 split the library: the kotlinx-io layer (tlsConnect/tlsServer, TlsConnection)
+# moved from pw.binom.tls.socket into this separate artifact, package pw.binom.tls.connector.
+binom-tls-connector = { module = "pw.binom:tls-connector", version.ref = "tls" }
 # Renamed in 2.x: every module gained the "testcontainers-" prefix.
 testcontainers-junit = { module = "org.testcontainers:testcontainers-junit-jupiter", version.ref = "testcontainers" }
 slf4j-simple = { module = "org.slf4j:slf4j-simple", version.ref = "slf4j" }

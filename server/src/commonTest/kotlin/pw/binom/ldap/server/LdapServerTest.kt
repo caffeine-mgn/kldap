@@ -24,7 +24,7 @@ import pw.binom.ldap.protocol.PartialAttribute
 import pw.binom.ldap.protocol.ResultCode
 import pw.binom.ldap.protocol.SearchScope
 import pw.binom.ldap.tls.LdapTlsTunnel
-import pw.binom.tls.socket.SSLContext
+import pw.binom.tls.SSLContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull

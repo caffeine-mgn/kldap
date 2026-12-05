@@ -44,7 +44,7 @@ import pw.binom.ldap.protocol.PartialAttribute
 import pw.binom.ldap.protocol.ResultCode
 import pw.binom.ldap.protocol.SearchScope
 import pw.binom.ldap.tls.LdapTlsTunnel
-import pw.binom.tls.socket.SSLContext
+import pw.binom.tls.SSLContext
 
 /** StartTLS extended-request OID (RFC 4511 Appendix A.5). */
 public const val START_TLS_OID: String = "1.3.6.1.4.1.1466.20037"

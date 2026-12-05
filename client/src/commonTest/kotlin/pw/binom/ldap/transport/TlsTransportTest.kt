@@ -15,8 +15,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.io.buffered
-import pw.binom.tls.socket.SSLContext
-import pw.binom.tls.socket.tlsServer
+import pw.binom.tls.SSLContext
+import pw.binom.tls.connector.tlsServer
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.test.Test

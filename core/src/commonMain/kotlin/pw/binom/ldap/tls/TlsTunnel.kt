@@ -13,8 +13,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import pw.binom.tls.socket.SSLContext
-import pw.binom.tls.socket.SSLSession
+import pw.binom.tls.SSLContext
+import pw.binom.tls.SSLSession
 
 /**
  * A TLS tunnel between two ktor channels: the LDAP layer writes plaintext into
@@ -285,12 +285,6 @@ public class LdapTlsTunnel private constructor(
                                 throw LdapTlsException("TLS session closed during write")
                             SSLSession.State.ERROR ->
                                 throw LdapTlsException("TLS write failed")
-                            // An `expect enum` is never provably exhaustive in common code:
-                            // every target lists its own constants, so the compiler demands
-                            // this branch. All named states above are covered; anything else
-                            // is treated as "nothing to do this round", which the stall
-                            // guard below already bounds.
-                            else -> Unit
                         }
                     }
                     if (consumed == 0 && !wantRead) {

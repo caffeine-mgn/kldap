@@ -371,8 +371,18 @@ concurrency defects were fixed beneath it: a session use-after-free on native (t
 read `sessionReleased` outside the lock) and reordered/aborted egress on every platform —
 see *TLS verification* above. Evidence: `TlsTransportTest` 30/30 green iterations on the
 patched tree against 5/30 failures on `9a7426d`, where the peer never answers at all;
-`./gradlew check` (JVM + linuxX64 + ktlint + detekt) green. Native targets compile, but no
-native TLS tests execute here — there is no OpenSSL toolchain in this environment.
+`./gradlew check` (JVM + linuxX64 + ktlint + detekt) green. Native TLS tests do execute
+here — `TlsTransportTest` passes under `linuxX64Test` against the self-built OpenSSL.
+
+**2026-12-05: migrated to `pw.binom:tls` 0.1.1.** Release 0.1.1 renamed the package
+`pw.binom.tls.socket` → `pw.binom.tls` and moved the kotlinx-io layer into a separate
+`pw.binom:tls-connector` artifact (package `pw.binom.tls.connector`). Imports updated in
+seven files, `tls-connector` added as a `kldap-client` `commonTest` dependency (only the
+mock LDAPS peer uses `tlsServer`), and the now-redundant non-exhaustive-`when` guard around
+`SSLSession.State` dropped from the tunnel. Call sites are unchanged: the 0.1.1 core keeps
+the same `SSLContext` / `SSLSession` signatures. Verified green on JVM (267 tests) and
+linuxX64 (259 tests), ktlint + detekt clean. See CHANGELOG for the hostname-verification
+note.
 
 ## License
 

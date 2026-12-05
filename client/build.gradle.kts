@@ -31,6 +31,9 @@ kotlin {
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
+            // The mock LDAPS peer in TlsTransportTest drives the kotlinx-io layer
+            // (tlsServer), which lives in the separate connector artifact since 0.1.1.
+            implementation(libs.binom.tls.connector)
         }
         jvmTest.dependencies {
             implementation(kotlin("test"))

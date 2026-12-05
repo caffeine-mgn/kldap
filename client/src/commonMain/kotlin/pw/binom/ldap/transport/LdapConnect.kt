@@ -12,8 +12,8 @@ import pw.binom.ldap.protocol.LdapProtocolOp
 import pw.binom.ldap.protocol.ResultCode
 import pw.binom.ldap.tls.LdapTlsException
 import pw.binom.ldap.tls.LdapTlsTunnel
-import pw.binom.tls.socket.ClientTlsConfig
-import pw.binom.tls.socket.SSLContext
+import pw.binom.tls.ClientTlsConfig
+import pw.binom.tls.SSLContext
 
 /**
  * Connects to an LDAP/LDAPS server and returns a ready-to-use [LdapTransport].

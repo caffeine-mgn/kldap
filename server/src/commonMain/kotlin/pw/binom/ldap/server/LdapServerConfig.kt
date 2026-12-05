@@ -1,7 +1,7 @@
 package pw.binom.ldap.server
 
-import pw.binom.tls.socket.SSLContext
-import pw.binom.tls.socket.ServerTlsConfig
+import pw.binom.tls.SSLContext
+import pw.binom.tls.ServerTlsConfig
 
 /**
  * TLS material for an embedded LDAP server, held as a ready `SSLContext`.

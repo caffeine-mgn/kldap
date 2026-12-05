@@ -68,3 +68,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "Could not find a valid Docker environment" although the daemon was healthy. A
   `slf4j-simple` runtime dependency was added to the JVM test source set of `kldap-client`
   so the detection strategies log what they actually tried.
+- `pw.binom:tls` 0.1.0 → 0.1.1, and the dependency split in two artifacts accordingly.
+  The 0.1.1 release renamed the package `pw.binom.tls.socket` → `pw.binom.tls` (core) and
+  moved the kotlinx-io layer (`tlsConnect`/`tlsServer`, `TlsConnection`) into a new
+  `pw.binom:tls-connector` artifact with package `pw.binom.tls.connector`. Only
+  `TlsTransportTest` reaches for the connector layer (as a mock LDAPS peer), so
+  `tls-connector` is a `commonTest` dependency of `kldap-client`; production code uses the
+  core `SSLSession` state machine only and changed imports but no call sites — the
+  signatures (`clientSession`/`serverSession`, `writeApp`/`readApp`/`writeNet`/`readNet`)
+  are unchanged. 0.1.1 also enables hostname verification by default in `SSLContext.client`;
+  `LdapConnect` already passes `verifyHostname = !trustAll` explicitly, and the tunnel's
+  sessions get the check from the engine itself (JSSE endpoint identification on JVM,
+  `SSL_set1_host` on native), so behavior against real servers is stricter in the right way.
