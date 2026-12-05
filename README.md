@@ -232,9 +232,12 @@ properties are load-bearing, and the code comments say why:
 
 Coverage today: wire-level LDAPS/StartTLS round-trips and full client-stack E2E against
 the embedded server (`TlsTransportTest`, `TlsE2eTest`) run in `./gradlew check` on the
-JVM; the tunnel is compiled for every native target. Against a **real** OpenLDAP the
-TLS path is exercised only through `ldapsearch` (the RFC 4533 sync suites), not through
-this client — see the open task below.
+JVM **and on linuxX64** (`TlsTransportTest` is a `commonTest` suite, so the native
+OpenSSL path executes too); the tunnel is compiled for every native target. Against a
+**real** OpenLDAP the TLS path is exercised only through `ldapsearch` (the RFC 4533 sync
+suites). A manual run of this client against real slapd 2.6.10 over LDAPS and StartTLS
+succeeded (bind + search, CA trust and hostname verification on), but it is not a
+committed test — see the open tasks below.
 
 ## Repository layout
 
@@ -272,7 +275,8 @@ Each item is closed only when its named test is green.
 - [x] 14. Integration: our server as source, consumed by our client through full refresh + delta + delete + rename scenarios (incl. cookie-expiry → 4096 path).
 - [x] 15. Docs: README usage snippets for sync source/consumer + CHANGELOG entry.
 - [x] 16. Full green `./gradlew check` on touched modules with **no new** ktlint/detekt violations vs pre-task baseline; final report.
-- [ ] 17. Integration: this **client** over **LDAPS and StartTLS against a real OpenLDAP** (Testcontainers, `@Tag("integration")`) — server cert + CA trust, hostname verification on, `trustAll` off. Today the real-server suites drive `ldapsearch`, not `ldapConnect`, so the client tunnel has never met a third-party TLS peer.
+- [ ] 17. Integration: this **client** over **LDAPS and StartTLS against a real OpenLDAP** (Testcontainers, `@Tag("integration")`) — server cert + CA trust, hostname verification on, `trustAll` off. Today the real-server suites drive `ldapsearch`, not `ldapConnect`, so the client tunnel has never met a third-party TLS peer. Verified manually (green, see TLS task log); the test itself is what is missing. Container notes that cost time: `LDAP_ENABLE_TLS=yes` plus `LDAP_TLS_*` makes the image add `ldaps://:1636/`, so 1636 must be exposed alongside 1389; slapd runs as uid 1001, so a `600 root:root` key it cannot read kills the container with exit 80 at "Configuring TLS"; the certificate needs a `subjectAltName` (`CN` alone is rejected by slapd and by the JDK); connect to `127.0.0.1`, not `localhost`, which resolves to `::1` inside the container while slapd listens on IPv4.
+- [ ] 18. TLS failures surface as `java.io.EOFException: Not enough data available` instead of `LdapTlsException`. `LdapTlsTunnel.pumpRead` swallows every non-cancellation `Throwable` (the `catch` around the read loop) and `fail()` then closes `appOut`, so the LDAP reader hits EOF and ktor's `ByteChannel` raises the EOF — the real cause, including a rejected certificate, never reaches the caller. Fix in *this* repo, not in `pw.binom.tls`: capture the failure in the pumps and rethrow it from the public surface (`input` reads and `ldapConnect`) as `LdapTlsException` with the original cause. Until then a production certificate error looks like a dropped connection.
 
 ### TLS task log (2026-12-04)
 
@@ -286,6 +290,11 @@ patched tree against 5/30 failures on `9a7426d`, where the peer never answers at
 `commonTest`, so the native handshake does run here (linuxX64, OpenSSL through the `pw.binom.tls`
 cinterop klib) — the claim that it did not was wrong. What is still *not* covered is a third-party
 peer: every TLS test here talks to our own code on the other end.
+
+That gap was probed by hand against `bitnamilegacy/openldap:2.6.10` with TLS on: `ldapConnect`
+succeeded over LDAPS and over StartTLS with `trustedCaCertificates` set and hostname verification
+active, and rejected both an unknown CA and a wrong `serverName`. The same run exposed task 18 —
+both negative cases reached the caller as `EOFException`, not as a TLS error.
 
 The listener rebind fix carries its own evidence: `serverCloseReleasesPort` only restarts a
 server that never accepted a connection, so no `TIME_WAIT` ever lands on the port and it passes
