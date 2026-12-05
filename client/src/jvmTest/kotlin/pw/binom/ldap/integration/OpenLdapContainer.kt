@@ -4,6 +4,7 @@ import org.testcontainers.containers.Container
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.wait.strategy.Wait
 import org.testcontainers.junit.jupiter.Testcontainers
+import java.util.Base64
 import java.util.UUID
 
 /**
@@ -46,6 +47,7 @@ class OpenLdapContainer : GenericContainer<OpenLdapContainer>(
     }
 
     val ldapPort: Int get() = getMappedPort(1389)
+    val ldapsPort: Int get() = getMappedPort(LDAPS_PORT)
     val containerHost: String get() = this.host
     val baseDn: String get() = "dc=example,dc=org"
     val adminDn: String get() = "cn=admin,$baseDn"
@@ -125,6 +127,65 @@ class OpenLdapContainer : GenericContainer<OpenLdapContainer>(
         }
     }
 
+    /**
+     * Turns this provider into a TLS-capable server: LDAPS on [ldapsPort] and StartTLS on
+     * [ldapPort], both served by a certificate the suite's own CA signed. Call **before**
+     * [start], then read [caCertificateDer] afterwards.
+     *
+     * ## Why the certificate is generated inside the container
+     *
+     * The obvious route — generate a key pair on the host and `withCopyFileToContainer` it in —
+     * does not work with this image, and both halves of that sentence were established by
+     * running them:
+     *  - `podman cp` refuses a destination whose parent directory does not already exist, and
+     *    Testcontainers copies exactly that way;
+     *  - the image's `/opt/bitnami/openldap` is read-only at runtime, so there is no directory
+     *    the daemon could create for us after the fact.
+     *
+     * `/tmp` *is* writable and the image ships an `openssl`, so the bootstrap script below
+     * mints the PKI there, hands the paths to the image's own TLS configuration, and then
+     * starts slapd exactly as the image normally would. Nothing is mounted, nothing is copied,
+     * and the certificate is real in the only sense that matters: slapd accepts it and a real
+     * client verifies it.
+     *
+     * ## Why `subjectAltName` is not optional
+     *
+     * slapd refuses to serve a CN-only certificate and the JDK refuses to accept one, so the
+     * extension is part of the generation command, not an afterthought. `127.0.0.1` is in the
+     * list because that is the address the client connects to — `localhost` resolves to `::1`
+     * inside the container network while slapd listens on IPv4.
+     */
+    fun withTls(): OpenLdapContainer = apply {
+        withEnv("LDAP_ENABLE_TLS", "yes")
+        // addExposedPorts, not withExposedPorts: the latter REPLACES the list, and dropping 1389
+        // would leave StartTLS without a mapped port while LDAPS alone kept working.
+        addExposedPort(LDAPS_PORT)
+        withCommand("sh", "-c", TLS_BOOTSTRAP)
+    }
+
+    /**
+     * The CA certificate (DER) that signed the server certificate, for the client to trust.
+     * Reading it out of the container is what keeps the test honest: the client is pinned to
+     * the very authority slapd's certificate chains to, not to a lookalike built on the host.
+     */
+    val caCertificateDer: ByteArray
+        get() = pemToDer(readFileFromContainer("$TLS_DIR/ca.pem"))
+
+    /** A CA the server's certificate does *not* chain to — the negative case. */
+    val unknownCaCertificateDer: ByteArray
+        get() = pemToDer(readFileFromContainer("$TLS_DIR/other-ca.pem"))
+
+    /**
+     * Reads a file out of the running container. `execInContainer` rather than
+     * `copyFileFromContainer`: the latter wants a host path, and a PEM is small enough that
+     * `cat` is the cheaper contract to depend on.
+     */
+    private fun readFileFromContainer(path: String): String {
+        val result = execInContainer("cat", path)
+        check(result.exitCode == 0) { "cannot read $path from the container: ${result.stderr}" }
+        return result.stdout
+    }
+
     companion object {
         /** Pinned on purpose — see class KDoc. */
         const val IMAGE = "bitnamilegacy/openldap:2.6.10-debian-12-r4"
@@ -137,6 +198,52 @@ class OpenLdapContainer : GenericContainer<OpenLdapContainer>(
 
         /** Staging path for LDIF pushed into the container; see [applyLdif]. */
         private const val LDIF_FILE = "/tmp/tc-overlay.ldif"
+
+        /** Where [withTls] puts the PKI. `/tmp` is the only writable path in this image. */
+        private const val TLS_DIR = "/tmp/kldap-tls"
+
+        /** The image's LDAPS port; mapped by [ldapsPort] once [withTls] exposed it. */
+        private const val LDAPS_PORT = 1636
+
+        /**
+         * Bootstrap passed to the container by [withTls]: mint a PKI, point the image's own TLS
+         * configuration at it, then run the image's normal setup and start slapd.
+         *
+         * The image only performs its setup when the entrypoint is given its stock command, so
+         * replacing that command means calling `setup.sh` here — otherwise slapd starts against
+         * an unconfigured directory.
+         *
+         * Written without shell variables on purpose: in a Kotlin raw literal every `$` would
+         * have to be escaped, and the paths are fixed anyway.
+         */
+        val TLS_BOOTSTRAP: String =
+            """
+            set -e
+            mkdir -p /tmp/kldap-tls
+            cd /tmp/kldap-tls
+            openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes -keyout ca.key -out ca.pem -subj "/O=kldap tests/CN=kldap test CA" 2>/dev/null
+            openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes -keyout other-ca.key -out other-ca.pem -subj "/O=kldap tests/CN=kldap other test CA" 2>/dev/null
+            openssl req -newkey rsa:2048 -nodes -keyout server.key -out server.csr -subj "/O=kldap tests/CN=localhost" 2>/dev/null
+            printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' > san.cnf
+            openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 3650 -sha256 -extfile san.cnf -out server.pem 2>/dev/null
+            openssl pkcs8 -topk8 -nocrypt -in server.key -out server-key.pem
+            chmod 644 ca.pem other-ca.pem server.pem server-key.pem
+            export LDAP_TLS_CA_FILE=/tmp/kldap-tls/ca.pem
+            export LDAP_TLS_CERT_FILE=/tmp/kldap-tls/server.pem
+            export LDAP_TLS_KEY_FILE=/tmp/kldap-tls/server-key.pem
+            /opt/bitnami/scripts/openldap/setup.sh
+            exec /opt/bitnami/scripts/openldap/run.sh
+            """.trimIndent()
+
+        /** PEM to DER: the client's trust anchors are DER, the image's files are PEM. */
+        private fun pemToDer(pem: String): ByteArray {
+            val base64 =
+                pem
+                    .lineSequence()
+                    .filterNot { it.startsWith("-----") }
+                    .joinToString("")
+            return Base64.getMimeDecoder().decode(base64)
+        }
 
         /**
          * Starts a container and returns it ready for use (mapped ports available).
