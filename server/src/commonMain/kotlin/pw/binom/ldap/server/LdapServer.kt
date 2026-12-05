@@ -211,6 +211,9 @@ public class LdapServer private constructor(
         /** DN of the last successful bind on this connection (RFC 4513 §5.1 identity). */
         private var boundDn: String? = null
 
+        /** Who the directory is being asked by: this connection's identity and its TLS state. */
+        private fun requestContext(): RequestContext = RequestContext(boundDn = boundDn, secured = secured)
+
         suspend fun run() {
             val ssl = sslContext
             if (ssl != null && config.ldaps) {
@@ -263,25 +266,27 @@ public class LdapServer private constructor(
                     true
                 }
                 is LdapProtocolOp.AddRequest -> {
-                    replyOp(message, "add") { directory.add(op.dn, op.attributes) }
+                    replyOp(message, "add") { directory.add(requestContext(), op.dn, op.attributes) }
                     true
                 }
                 is LdapProtocolOp.ModifyRequest -> {
-                    replyOp(message, "modify") { directory.modify(op.dn, op.changes) }
+                    replyOp(message, "modify") { directory.modify(requestContext(), op.dn, op.changes) }
                     true
                 }
                 is LdapProtocolOp.DelRequest -> {
-                    replyOp(message, "delete") { directory.delete(op.dn) }
+                    replyOp(message, "delete") { directory.delete(requestContext(), op.dn) }
                     true
                 }
                 is LdapProtocolOp.ModifyDNRequest -> {
                     replyOp(message, "modifyDn") {
-                        directory.modifyDn(op.dn, op.newRdn, op.deleteOldRdn, op.newSuperior)
+                        directory.modifyDn(requestContext(), op.dn, op.newRdn, op.deleteOldRdn, op.newSuperior)
                     }
                     true
                 }
                 is LdapProtocolOp.CompareRequest -> {
-                    replyOp(message, "compare") { directory.compare(op.dn, op.attribute, op.value) }
+                    replyOp(message, "compare") {
+                        directory.compare(requestContext(), op.dn, op.attribute, op.value)
+                    }
                     true
                 }
                 is LdapProtocolOp.ExtendedRequest -> {
@@ -378,7 +383,14 @@ public class LdapServer private constructor(
             }
 
             val outcome = try {
-                directory.search(op.baseDn, op.scope, op.filter, op.attributes, op.sizeLimit)
+                directory.search(
+                    requestContext(),
+                    op.baseDn,
+                    op.scope,
+                    op.filter,
+                    op.attributes,
+                    op.sizeLimit,
+                )
             } catch (t: Throwable) {
                 operationsError("search", t)
             }
@@ -545,7 +557,14 @@ public class LdapServer private constructor(
         private suspend fun collectSyncContent(
             op: LdapProtocolOp.SearchRequest,
         ): SyncContent {
-            val matched = directory.search(op.baseDn, op.scope, op.filter, op.attributes, 0)
+            val matched = directory.search(
+                requestContext(),
+                op.baseDn,
+                op.scope,
+                op.filter,
+                op.attributes,
+                0,
+            )
             if (matched.code != ResultCode.SUCCESS) {
                 return SyncContent.failure(matched)
             }
@@ -554,7 +573,14 @@ public class LdapServer private constructor(
 
             val inScope = HashSet<LdapUuid>()
             if (!matchesEverything(op.filter)) {
-                val wider = directory.search(op.baseDn, op.scope, LdapFilter.Present("objectClass"), emptyList(), 0)
+                val wider = directory.search(
+                    requestContext(),
+                    op.baseDn,
+                    op.scope,
+                    LdapFilter.Present("objectClass"),
+                    emptyList(),
+                    0,
+                )
                 if (wider.code == ResultCode.SUCCESS) {
                     wider.entries.forEach { e -> e.uuid?.let { inScope += it } }
                 }
@@ -648,7 +674,7 @@ public class LdapServer private constructor(
                 return
             }
             val outcome = try {
-                directory.changePassword(effective, request.oldPassword, request.newPassword)
+                directory.changePassword(requestContext(), effective, request.oldPassword, request.newPassword)
             } catch (t: Throwable) {
                 operationsError("changePassword", t)
                 PasswordChange(DirectoryResult.error(ResultCode.OPERATIONS_ERROR))
